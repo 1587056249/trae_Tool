@@ -10,13 +10,22 @@ export type GlbWriteViewer<TModel, TClip> = {
   disposeModel: (model: TModel) => void
 }
 
-export type GlbWriteTask = { file: FileEntry; st: { mtimeMs: number; size: number }; token: number }
+export type GlbWriteTask = {
+  file: FileEntry
+  st: { mtimeMs: number; size: number }
+  token: number
+  queueVersion: number
+  rootDir: string
+  cacheRootDir: string | null
+  cacheScopeRel: string
+}
 
 export class GlbWriteQueue<TKey, TModel, TClip> {
   private queue: GlbWriteTask[] = []
   private pending = new Set<string>()
   private errors = new Map<string, string>()
   private busy = false
+  private queueVersion = 0
 
   constructor(
     private deps: {
@@ -31,7 +40,9 @@ export class GlbWriteQueue<TKey, TModel, TClip> {
       getIndexDoc: () => any | null
       setIndexDoc: (next: any | null) => void
       saveIndexPartial: (forceCreate: boolean) => Promise<boolean>
+      scheduleIndexSave?: () => void
       cacheMotionFeatures?: (file: FileEntry, st: { mtimeMs: number; size: number }, clips: TClip[]) => Promise<void>
+      canProcess?: () => boolean
       rebuildDirCacheCounts: () => void
       renderDirTree: () => void
       renderMainList: () => void
@@ -44,13 +55,29 @@ export class GlbWriteQueue<TKey, TModel, TClip> {
     return this.errors
   }
 
+  invalidate() {
+    this.queueVersion++
+    this.queue = []
+    this.pending.clear()
+    this.errors.clear()
+  }
+
   enqueue(file: FileEntry, st: { mtimeMs: number; size: number }, token: number) {
-    const relKey = cacheRelKeyForFbxRel(this.deps.getCacheScopeRel(), file.rel)
+    const rootDir = this.deps.getRootDir()
+    if (!rootDir) return
+    const cacheRootDir = this.deps.getCacheRootDir()
+    const cacheScopeRel = this.deps.getCacheScopeRel()
+    const queueVersion = this.queueVersion
+    const relKey = cacheRelKeyForFbxRel(cacheScopeRel, file.rel)
     if (this.pending.has(relKey)) return
     this.pending.add(relKey)
     this.errors.delete(relKey)
-    this.queue.push({ file, st, token })
+    this.queue.push({ file, st, token, queueVersion, rootDir, cacheRootDir, cacheScopeRel })
     void this.run()
+  }
+
+  private isTaskCurrent(task: GlbWriteTask) {
+    return task.queueVersion === this.queueVersion
   }
 
   private async run() {
@@ -60,7 +87,16 @@ export class GlbWriteQueue<TKey, TModel, TClip> {
       while (this.queue.length) {
         const t = this.queue.shift()
         if (!t) continue
-        const relKey = cacheRelKeyForFbxRel(this.deps.getCacheScopeRel(), t.file.rel)
+        const relKey = cacheRelKeyForFbxRel(t.cacheScopeRel, t.file.rel)
+        if (!this.isTaskCurrent(t)) {
+          this.pending.delete(relKey)
+          continue
+        }
+        if (this.deps.canProcess && !this.deps.canProcess()) {
+          this.queue.unshift(t)
+          await this.waitForForegroundIdle()
+          continue
+        }
         try {
           await this.process(t)
         } catch (e) {
@@ -77,12 +113,15 @@ export class GlbWriteQueue<TKey, TModel, TClip> {
     }
   }
 
+  private async waitForForegroundIdle() {
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 420))
+  }
+
   private async process(t: GlbWriteTask) {
-    const rootDir = this.deps.getRootDir()
-    if (!rootDir) return
-    const cacheRootDir = this.deps.getCacheRootDir()
-    const cacheScopeRel = this.deps.getCacheScopeRel()
+    if (!this.isTaskCurrent(t)) return
+    const { rootDir, cacheRootDir, cacheScopeRel } = t
     await this.deps.ensureIndexLoaded()
+    if (!this.isTaskCurrent(t)) return
 
     let indexDoc = this.deps.getIndexDoc()
     const relKey = cacheRelKeyForFbxRel(cacheScopeRel, t.file.rel)
@@ -96,12 +135,15 @@ export class GlbWriteQueue<TKey, TModel, TClip> {
       entry: ent,
       fileStat: t.st
     })
+    if (!this.isTaskCurrent(t)) return
     if (decision.kind === 'use-cache') {
       const k = this.deps.cacheKey(t.file.path)
       const cached = this.deps.cache.get(k) as CacheEntry<TModel, TClip> | null
       if (cached?.clips?.length) {
         await this.deps.cacheMotionFeatures?.(t.file, t.st, cached.clips)
-        await this.deps.saveIndexPartial(true)
+        if (!this.isTaskCurrent(t)) return
+        if (this.deps.scheduleIndexSave) this.deps.scheduleIndexSave()
+        else await this.deps.saveIndexPartial(true)
       }
       return
     }
@@ -128,6 +170,7 @@ export class GlbWriteQueue<TKey, TModel, TClip> {
       const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
       const parsed = await this.deps.viewer.parseFbx(ab)
       try {
+        if (!this.isTaskCurrent(t)) return
         glb = await this.deps.viewer.exportGlb(parsed.root, parsed.clips)
         clipsForFeature = parsed.clips
       } finally {
@@ -135,15 +178,19 @@ export class GlbWriteQueue<TKey, TModel, TClip> {
       }
     }
     if (!glb) throw new Error('写入失败')
+    if (!this.isTaskCurrent(t)) return
 
     const ok = await this.deps.api.fileWriteBinary(glbPath, glb)
     if (!ok) throw new Error('写入失败')
+    if (!this.isTaskCurrent(t)) return
 
     indexDoc.glbCache[relKey] = { rel: decision.glbRel, mtimeMs: t.st.mtimeMs, size: t.st.size }
     if (clipsForFeature?.length) {
       await this.deps.cacheMotionFeatures?.(t.file, t.st, clipsForFeature)
+      if (!this.isTaskCurrent(t)) return
     }
-    await this.deps.saveIndexPartial(true)
+    if (this.deps.scheduleIndexSave) this.deps.scheduleIndexSave()
+    else await this.deps.saveIndexPartial(true)
     this.deps.rebuildDirCacheCounts()
     this.deps.renderDirTree()
     if (this.deps.getSelectedFilePath() === t.file.path) this.deps.flashStatus('缓存已写入', 900)

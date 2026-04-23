@@ -103,6 +103,7 @@ export class FbxViewer {
   private rafId: number | null = null
   private lastSize: { w: number; h: number } | null = null
   private onFrame?: (info: FrameInfo) => void
+  private lastFrameEmitAt = 0
   private fps = 30
   private axisUp: AxisUp = 'Y'
   private axisForward: AxisForward = 'Z'
@@ -258,11 +259,12 @@ export class FbxViewer {
 
   setOnFrame(cb?: (info: FrameInfo) => void) {
     this.onFrame = cb
+    this.emitFrameInfo(true)
   }
 
   setFpsOverride(fps: number | null) {
     this.fpsOverride = fps
-    this.emitFrameInfo()
+    this.emitFrameInfo(true)
     this.renderOnce()
   }
 
@@ -314,11 +316,6 @@ export class FbxViewer {
         this.renderOnce()
       }
       return
-    }
-
-    if (this.cameraFollowMode) {
-      this.cameraFollowMode = false
-      this.lastRootPos = null
     }
 
     if (this.displayGroup && !this.lastFreeCam) {
@@ -625,6 +622,24 @@ export class FbxViewer {
     return this.clips.slice()
   }
 
+  private getEffectiveFps() {
+    return this.fpsOverride ?? this.fps
+  }
+
+  private getTotalFramesForDuration(duration: number, fps = this.getEffectiveFps()) {
+    return Math.max(1, Math.floor(Math.max(0, duration) * fps) + 1)
+  }
+
+  private getFrameIndexForTime(time: number, fps = this.getEffectiveFps()) {
+    if (fps <= 0) return 0
+    return Math.max(0, Math.round(Math.max(0, time) * fps))
+  }
+
+  private getTimeForFrameIndex(frameIndex: number, fps = this.getEffectiveFps()) {
+    if (fps <= 0) return 0
+    return Math.max(0, frameIndex) / fps
+  }
+
   private updateClipWindow(clip: THREE.AnimationClip) {
     let start = Number.POSITIVE_INFINITY
     let end = Number.NEGATIVE_INFINITY
@@ -669,7 +684,7 @@ export class FbxViewer {
     const fr = typeof (clip as any).frameRate === 'number' && (clip as any).frameRate > 1 ? (clip as any).frameRate : 30
     this.fps = fr
     this.mixer.update(0)
-    this.emitFrameInfo()
+    this.emitFrameInfo(true)
     this.renderOnce()
   }
 
@@ -689,7 +704,7 @@ export class FbxViewer {
   pause() {
     if (!this.action) return
     this.action.paused = true
-    this.emitFrameInfo()
+    this.emitFrameInfo(true)
   }
 
   setPlayRate(rate: number) {
@@ -706,14 +721,16 @@ export class FbxViewer {
     if (!this.action) return
     const clip = this.action.getClip()
     this.ensureClipWindow(clip)
-    const fps = this.fpsOverride ?? this.fps
-    const dt = deltaFrames / fps
-    const next = THREE.MathUtils.clamp(this.action.time + dt, this.clipWindowStart, this.clipWindowEnd)
-    this.action.time = next
+    const fps = this.getEffectiveFps()
+    const totalFrames = this.getTotalFramesForDuration(this.clipWindowDuration, fps)
+    const currentIndex = this.getFrameIndexForTime(this.action.time - this.clipWindowStart, fps)
+    const nextIndex = THREE.MathUtils.clamp(currentIndex + deltaFrames, 0, totalFrames - 1)
+    const next = this.clipWindowStart + this.getTimeForFrameIndex(nextIndex, fps)
+    this.action.time = THREE.MathUtils.clamp(next, this.clipWindowStart, this.clipWindowEnd)
     this.action.paused = true
     this.mixer?.update(0)
     this.updateCameraFollow()
-    this.emitFrameInfo()
+    this.emitFrameInfo(true)
     this.renderOnce()
   }
 
@@ -721,11 +738,14 @@ export class FbxViewer {
     if (!this.action) return
     const clip = this.action.getClip()
     this.ensureClipWindow(clip)
-    const next = this.clipWindowStart + THREE.MathUtils.clamp(t, 0, 1) * this.clipWindowDuration
-    this.action.time = next
+    const fps = this.getEffectiveFps()
+    const totalFrames = this.getTotalFramesForDuration(this.clipWindowDuration, fps)
+    const frameIndex = Math.round(THREE.MathUtils.clamp(t, 0, 1) * (totalFrames - 1))
+    const next = this.clipWindowStart + this.getTimeForFrameIndex(frameIndex, fps)
+    this.action.time = THREE.MathUtils.clamp(next, this.clipWindowStart, this.clipWindowEnd)
     this.mixer?.update(0)
     this.updateCameraFollow()
-    this.emitFrameInfo()
+    this.emitFrameInfo(true)
     this.renderOnce()
   }
 
@@ -796,9 +816,10 @@ export class FbxViewer {
     this.inputRafId = requestAnimationFrame(tick)
   }
 
-  private emitFrameInfo() {
+  private emitFrameInfo(force = false) {
     if (!this.onFrame) return
-    const fps = this.fpsOverride ?? this.fps
+    this.lastFrameEmitAt = performance.now()
+    const fps = this.getEffectiveFps()
     if (!this.action) {
       this.onFrame({
         fps,
@@ -812,9 +833,11 @@ export class FbxViewer {
     const clip = this.action.getClip()
     this.ensureClipWindow(clip)
     const duration = Math.max(0, this.clipWindowDuration)
-    const time = THREE.MathUtils.clamp(this.action.time - this.clipWindowStart, 0, duration || 0)
-    const totalFrames = Math.max(1, Math.floor(duration * fps) + 1)
-    const currentFrame = Math.min(totalFrames, Math.floor(time * fps) + 1)
+    const rawTime = THREE.MathUtils.clamp(this.action.time - this.clipWindowStart, 0, duration || 0)
+    const totalFrames = this.getTotalFramesForDuration(duration, fps)
+    const frameIndex = THREE.MathUtils.clamp(this.getFrameIndexForTime(rawTime, fps), 0, totalFrames - 1)
+    const currentFrame = frameIndex + 1
+    const time = Math.min(duration, this.getTimeForFrameIndex(frameIndex, fps))
     this.onFrame({
       fps,
       currentFrame,

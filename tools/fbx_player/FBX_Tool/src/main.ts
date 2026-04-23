@@ -58,7 +58,7 @@ import { createRuntimeState } from './state/runtimeState'
 import { createStore } from './state/store'
 import { createUi } from './ui/createUi'
 import { renderDirTreeView } from './ui/dirTreeView'
-import { renderFileListView } from './ui/fileListView'
+import { renderFileListView, updateFileListSelection } from './ui/fileListView'
 import { renderThumbListView } from './ui/thumbListView'
 import { renderTagEditorView, renderTagFiltersView } from './ui/tagViews'
 import type { FileEntry, TagDb, ThumbEntry } from './types/app'
@@ -101,8 +101,12 @@ let motionWarmupBusy = false
 let motionWarmupTimer: number | null = null
 let motionWarmupCursor = 0
 let pendingIndexSaveTimer: number | null = null
+let browserRefreshTimer: number | null = null
+let loadedMetaRaf: number | null = null
+let tagEditorRaf: number | null = null
 let libraryRefreshBusy = false
 let lastBrowseInteractionAt = Date.now()
+let openRootRequestToken = 0
 
 type FbxKindFilter = 'all' | 'model' | 'anim'
 let fbxKindFilter: FbxKindFilter = 'all'
@@ -161,7 +165,7 @@ async function getThumbHash(t: ThumbEntry) {
 
 async function saveThumbHashBatch() {
   if (!browserState.indexDoc || typeof browserState.indexDoc !== 'object') return
-  void saveIndexPartial(true)
+  scheduleIndexSave()
 }
 
 function readTagDb(): TagDb {
@@ -247,6 +251,15 @@ fileList.onscroll = () => {
   })
 }
 
+dirTree.onscroll = () => {
+  if (dirTreeRaf != null) return
+  dirTreeRaf = requestAnimationFrame(() => {
+    dirTreeRaf = null
+    markBrowseInteraction()
+    renderDirTree(false)
+  })
+}
+
 const viewer = new LazyFbxViewer(viewport)
 const ENGINE_LOADING_TEXT = '首次加载3D引擎…'
 viewer.setRenderMode('shaded')
@@ -274,6 +287,10 @@ let alwaysOnTop = false
 let axisUp: 'Y' | 'Z' = 'Y'
 let axisFwd: 'Z' | 'X' = 'Z'
 let dirCacheCounts: Map<string, number> | null = null
+let dirTreeRenderVersion = 0
+let fileListRenderVersion = 0
+let dirTreeModelCache: ReturnType<typeof buildDirTree> | null = null
+let dirTreeCountsCache: Map<string, number> | null = null
 type EffectiveTags = { own: string[]; inherited: string[]; all: string[] }
 const EMPTY_EFFECTIVE_TAGS: EffectiveTags = { own: [], inherited: [], all: [] }
 const fileEffectiveTagsCache = new Map<string, EffectiveTags>()
@@ -318,6 +335,10 @@ function scheduleIndexSave(delay = MOTION_WARMUP_SAVE_DELAY_MS) {
   if (pendingIndexSaveTimer != null) window.clearTimeout(pendingIndexSaveTimer)
   pendingIndexSaveTimer = window.setTimeout(() => {
     pendingIndexSaveTimer = null
+    if (shouldDeferBackgroundWrite()) {
+      scheduleIndexSave(viewer.isPlaying() ? 1400 : 480)
+      return
+    }
     void saveIndexPartial(true)
   }, delay)
 }
@@ -334,7 +355,34 @@ function canRunMotionWarmup() {
 }
 
 function canRunPrefetch() {
-  return browserState.visibleCache.length > 0 && browserState.visibleCache.length <= PREFETCH_MAX_VISIBLE
+  return (
+    !viewer.isPlaying() &&
+    Date.now() - lastBrowseInteractionAt >= 1200 &&
+    browserState.visibleCache.length > 0 &&
+    browserState.visibleCache.length <= PREFETCH_MAX_VISIBLE
+  )
+}
+
+function shouldDeferBackgroundWrite() {
+  if (viewer.isPlaying()) return true
+  return Date.now() - lastBrowseInteractionAt < 900
+}
+
+function bumpFileListRenderVersion() {
+  fileListRenderVersion++
+}
+
+function bumpDirTreeRenderVersion() {
+  dirTreeRenderVersion++
+}
+
+function scheduleBrowserRefresh(delay = viewer.isPlaying() ? 900 : 180) {
+  if (browserRefreshTimer != null) window.clearTimeout(browserRefreshTimer)
+  browserRefreshTimer = window.setTimeout(() => {
+    browserRefreshTimer = null
+    renderDirTree(false)
+    renderMainList(false)
+  }, delay)
 }
 
 playBtn.classList.add('primary')
@@ -449,7 +497,11 @@ let searchTextLower = ''
 const activeTagFilters = new Set<string>()
 const expandedDirs = new Set<string>()
 let timelineDragging = false
+let takeListRenderRaf: number | null = null
+let takeListSignature = ''
+let clipSelectSignature = ''
 let fileListRaf: number | null = null
+let dirTreeRaf: number | null = null
 let visibleCache: FileEntry[] = []
 let thumbVisibleCache: ThumbEntry[] = []
 const fileClipIndexMem = new Map<string, number>()
@@ -699,12 +751,14 @@ const glbWriteQueue = api
         indexDoc = next
       },
       saveIndexPartial: (force) => saveIndexPartial(force),
+      scheduleIndexSave: () => scheduleIndexSave(),
       cacheMotionFeatures: async (file, st, clips) => {
         await cacheMotionFeatureEntryForFile(file, clips, st, false)
       },
+      canProcess: () => !shouldDeferBackgroundWrite(),
       rebuildDirCacheCounts: () => rebuildDirCacheCounts(),
-      renderDirTree: () => renderDirTree(),
-      renderMainList: () => renderMainList(false),
+      renderDirTree: () => scheduleBrowserRefresh(),
+      renderMainList: () => scheduleBrowserRefresh(),
       flashStatus,
       getSelectedFilePath: () => selectedFilePath
     })
@@ -734,6 +788,7 @@ function cancelMotionWarmup() {
 function scheduleMotionWarmup(delay = 900) {
   if (!api || !browserState.rootDir || !browserState.allFiles.length) return
   if (getViewMode() !== 'fbx') return
+  if (viewer.isPlaying()) return
   if (motionWarmupTimer != null) window.clearTimeout(motionWarmupTimer)
   const token = motionWarmupToken
   motionWarmupTimer = window.setTimeout(() => {
@@ -745,6 +800,10 @@ function scheduleMotionWarmup(delay = 900) {
 async function runMotionWarmup(token: number) {
   if (!api || token !== motionWarmupToken || motionWarmupBusy) return
   if (getViewMode() !== 'fbx') return
+  if (viewer.isPlaying()) {
+    scheduleMotionWarmup(1800)
+    return
+  }
   if (!canRunMotionWarmup()) {
     scheduleMotionWarmup(1600)
     return
@@ -839,6 +898,22 @@ function updateLoadedMeta() {
     return
   }
   overlayMeta.textContent = '未加载模型'
+}
+
+function scheduleLoadedMetaUpdate() {
+  if (loadedMetaRaf != null) return
+  loadedMetaRaf = requestAnimationFrame(() => {
+    loadedMetaRaf = null
+    updateLoadedMeta()
+  })
+}
+
+function scheduleTagEditorRender() {
+  if (tagEditorRaf != null) return
+  tagEditorRaf = requestAnimationFrame(() => {
+    tagEditorRaf = null
+    renderTagEditor()
+  })
 }
 
 function renderRecentFolders() {
@@ -1282,6 +1357,7 @@ async function clearThumbsForVisibleFiles() {
     removeThumbEntryAndState(t)
   }
   await saveIndexPartial(true)
+  normalizeSelectedDirForCurrentMode()
   renderDirTree()
   renderMainList(true)
   setStatus('')
@@ -1347,7 +1423,7 @@ async function ensureThumbsLoaded(forceRescan = false) {
   browserState.allThumbs = buildAllThumbsFromIndex(browserState.rootDir, rels)
   browserState.thumbKeySet = new Set(browserState.allThumbs.map((t) => t.key))
   browserState.thumbsLoaded = true
-  if (!forceRescan) await saveIndexPartial(false)
+  if (!forceRescan) scheduleIndexSave()
 }
 
 async function rescanThumbsAndOverwriteIndex() {
@@ -1390,14 +1466,14 @@ async function ensureFbxLoaded(forceRescan = false) {
   if (derived.length) {
     browserState.allFiles = buildAllFilesFromIndex(browserState.rootDir, derived)
     browserState.fbxLoaded = true
-    await saveIndexPartial(false)
+    scheduleIndexSave()
     return
   }
   const files = await api.scanFbx(browserState.rootDir)
   const rels = (Array.isArray(files) ? files : []).map((f) => normalizeRel(String((f as any).rel ?? ''))).filter(Boolean)
   browserState.allFiles = buildAllFilesFromIndex(browserState.rootDir, rels)
   browserState.fbxLoaded = true
-  if (!forceRescan) await saveIndexPartial(false)
+  if (!forceRescan) scheduleIndexSave()
 }
 
 async function ensureDataForMode() {
@@ -1421,6 +1497,7 @@ async function ensureDataForMode() {
       if (overlayStatus.textContent === '扫描FBX…') setStatus('')
     }
   }
+  normalizeSelectedDirForCurrentMode()
   renderDirTree()
   renderMainList(true)
   renderTagEditor()
@@ -1896,13 +1973,18 @@ function renderTagFilters() {
   renderThumbRolePreview(currentThumb)
 }
 
-function renderDirTree() {
+function renderDirTree(recompute = true) {
   if (!browserState.rootDir) return
-  const treeFiles = getViewMode() === 'thumb'
-    ? browserState.allThumbs.map((t) => ({ rel: (t.dirRel ? `${t.dirRel}/${t.base}.fbx` : `${t.base}.fbx`) }))
-    : browserState.allFiles
-  const dirCounts = buildDirCounts(treeFiles)
-  const tree = buildDirTree(baseName(browserState.rootDir), treeFiles)
+  if (recompute || !dirTreeModelCache || !dirTreeCountsCache) {
+    const treeFiles = getViewMode() === 'thumb'
+      ? browserState.allThumbs.map((t) => ({ rel: (t.dirRel ? `${t.dirRel}/${t.base}.fbx` : `${t.base}.fbx`) }))
+      : browserState.allFiles
+    dirTreeCountsCache = buildDirCounts(treeFiles)
+    dirTreeModelCache = buildDirTree(baseName(browserState.rootDir), treeFiles)
+    bumpDirTreeRenderVersion()
+  }
+  const dirCounts = dirTreeCountsCache ?? new Map<string, number>()
+  const tree = dirTreeModelCache ?? buildDirTree(baseName(browserState.rootDir), [])
 
   expandedDirs.add(tree.fullPath)
   renderDirTreeView({
@@ -1912,6 +1994,7 @@ function renderDirTree() {
     expandedDirs,
     dirCounts,
     dirCacheCounts,
+    renderVersion: `${dirTreeRenderVersion}:${getSelectedDir() ?? ''}:${expandedDirs.size}`,
     onClick: (node) => {
       markBrowseInteraction()
       setSelectedDir(node.fullPath)
@@ -1919,7 +2002,8 @@ function renderDirTree() {
         if (expandedDirs.has(node.fullPath)) expandedDirs.delete(node.fullPath)
         else expandedDirs.add(node.fullPath)
       }
-      renderDirTree()
+      bumpDirTreeRenderVersion()
+      renderDirTree(false)
       renderMainList(true)
     }
   })
@@ -1980,12 +2064,14 @@ function renderFileList(recompute = true) {
   if (recompute) {
     browserState.visibleCache = browserState.allFiles.filter(fileMatchesFilters)
     motionWarmupCursor = 0
+    bumpFileListRenderVersion()
   }
   const visibleFileByPath = new Map(browserState.visibleCache.map((file) => [file.path, file] as const))
   renderFileListView({
     host: fileList,
     rows: browserState.visibleCache,
     selectedFilePath: selectionState.selectedFilePath,
+    renderVersion: `${fileListRenderVersion}:${selectionState.selectedFilePath ?? ''}`,
     getTags: (filePath) => {
       const file = visibleFileByPath.get(filePath) ?? browserState.allFiles.find((x) => x.path === filePath) ?? null
       return getEffectiveTagsForFile(file).all
@@ -2121,9 +2207,12 @@ async function resolveThumbToFbxPath(t: ThumbEntry) {
 function renderThumbList(recompute = true) {
   if (!browserState.rootDir) return
   if (recompute) browserState.thumbVisibleCache = browserState.allThumbs.filter(thumbMatchesFilters)
+  const selectedThumb =
+    selectionState.selectedThumbKey ? browserState.allThumbs.find((t) => t.key === selectionState.selectedThumbKey) ?? null : null
+  if (selectionState.selectedThumbKey && !selectedThumb) clearSelectedThumbPreview()
   if (!selectionState.selectedThumbKey || !browserState.thumbVisibleCache.some((t) => t.key === selectionState.selectedThumbKey)) {
     if (browserState.thumbVisibleCache.length) selectThumbMeta(browserState.thumbVisibleCache[0]!)
-    else renderThumbRolePreview(null)
+    else clearSelectedThumbPreview()
   }
 
   renderThumbListView({
@@ -2134,7 +2223,7 @@ function renderThumbList(recompute = true) {
       selectThumbMeta(t)
       ensureThumbVisible(t.key)
       renderMainList(false)
-      renderTagEditor()
+      scheduleTagEditorRender()
     },
     onContext: (t) => {
       selectThumbMeta(t)
@@ -2147,7 +2236,7 @@ function renderThumbList(recompute = true) {
           if (overlayStatus.textContent) setStatus('')
         }, 1200)
       })()
-      renderTagEditor()
+      scheduleTagEditorRender()
     },
     onDblClick: (t) => {
       void locateThumbToFbx(t)
@@ -2271,6 +2360,16 @@ function renderTagEditor() {
 }
 
 function renderTakeList() {
+  const mode = takeFilterSelect.value || 'all'
+  const selectedRel = selectionState.selectedRel ?? ''
+  const signature = selectionState.selectedFilePath
+    ? `${selectionState.selectedFilePath}|${selectedRel}|${mode}|${playbackState.currentClips.map((clip, index) => `${index}:${clip.name ?? ''}:${Number(clip.duration || 0).toFixed(3)}`).join('|')}`
+    : 'empty'
+  if (signature === takeListSignature) {
+    updateTakeListSelection()
+    return
+  }
+  takeListSignature = signature
   takeList.replaceChildren()
   if (!selectionState.selectedFilePath) {
     takeList.append(el('div', 'empty', '选择一个 FBX 后可查看动画列表'))
@@ -2280,8 +2379,8 @@ function renderTakeList() {
     takeList.append(el('div', 'empty', '当前文件没有可切换的动画'))
     return
   }
-  const mode = takeFilterSelect.value || 'all'
-  const baseNameTokens = (selectionState.selectedRel ? baseName(selectionState.selectedRel).replace(/\.fbx$/i, '') : '').toLowerCase()
+  const baseNameTokens = selectedRel ? baseName(selectedRel).replace(/\.fbx$/i, '').toLowerCase() : ''
+  const frag = document.createDocumentFragment()
 
   const classify = (name: string) => {
     const s = (name + ' ' + baseNameTokens).toLowerCase()
@@ -2303,14 +2402,32 @@ function renderTakeList() {
     if (mode !== 'all' && cls !== mode) return
     const row = el('div', index === playbackState.currentClipIndex ? 'takeRow active' : 'takeRow')
     ;(row as HTMLDivElement).tabIndex = 0
+    ;(row as HTMLDivElement).dataset.clipIndex = String(index)
     const name = el('div', 'takeName', clipName)
     const fps = Number(fpsSelect.value) || 30
     const dur = Number(clip.duration || 0)
-    const frames = Math.max(0, Math.round(dur * fps))
+    const frames = Math.max(1, Math.floor(Math.max(0, dur) * fps) + 1)
     const meta = el('div', 'takeMeta', `时长 ${dur.toFixed(2)}s · ${frames}帧`)
     row.append(name, meta)
     row.onclick = () => selectClip(index)
-    takeList.append(row)
+    frag.append(row)
+  })
+  takeList.append(frag)
+}
+
+function scheduleTakeListRender(force = false) {
+  if (force) takeListSignature = ''
+  if (takeListRenderRaf != null) cancelAnimationFrame(takeListRenderRaf)
+  takeListRenderRaf = requestAnimationFrame(() => {
+    takeListRenderRaf = null
+    renderTakeList()
+  })
+}
+
+function updateTakeListSelection() {
+  const rows = takeList.querySelectorAll<HTMLDivElement>('.takeRow')
+  rows.forEach((row) => {
+    row.classList.toggle('active', Number(row.dataset.clipIndex) === playbackState.currentClipIndex)
   })
 }
 
@@ -2322,7 +2439,7 @@ function selectClip(index: number) {
   viewer.setClip(next)
   if (selectionState.selectedFilePath) playbackState.fileClipIndexMem.set(selectionState.selectedFilePath, next)
   playBtn.textContent = viewer.isPlaying() ? '暂停' : '播放'
-  renderTakeList()
+  updateTakeListSelection()
 }
 
 function selectClipByDelta(delta: number) {
@@ -2356,16 +2473,13 @@ async function selectFile(file: FileEntry) {
   prefetcher?.cancelScheduled()
   scaleIdx = 0
   applyModelScale()
-  customSpeed = null
-  speedIdx = 2
-  viewer.setPlayRate(speedSteps[speedIdx] ?? 1)
-  updateSpeedBtn()
   selectionState.selectedFilePath = file.path
   selectionState.selectedRel = file.rel
   if (getViewMode() === 'fbx') ensureFileVisible(file.path)
-  renderMainList(false)
-  renderTagEditor()
-  updateLoadedMeta()
+  if (getViewMode() === 'fbx') updateFileListSelection(fileList, file.path)
+  else renderMainList(false)
+  scheduleTagEditorRender()
+  scheduleLoadedMetaUpdate()
 
   setFileLabel(file.rel)
   setStatus('加载中…')
@@ -2393,8 +2507,10 @@ async function selectFile(file: FileEntry) {
     onLoaded: (loadedFile) => {
       selectionState.loadedFilePath = loadedFile.path
       selectionState.loadedRel = loadedFile.rel
-      updateLoadedMeta()
+      scheduleLoadedMetaUpdate()
+      scheduleTagEditorRender()
     },
+    isCurrentSelection: () => selectionState.selectedFilePath === file.path,
     setStatus,
     flashStatus,
     schedulePrefetch: (nextToken) => {
@@ -2414,10 +2530,11 @@ function selectFileMeta(file: FileEntry) {
   selectionState.selectedFilePath = file.path
   selectionState.selectedRel = file.rel
   setFileLabel(file.rel)
-  updateLoadedMeta()
+  scheduleLoadedMetaUpdate()
   if (getViewMode() === 'fbx') ensureFileVisible(file.path)
-  renderMainList(false)
-  renderTagEditor()
+  if (getViewMode() === 'fbx') updateFileListSelection(fileList, file.path)
+  else renderMainList(false)
+  scheduleTagEditorRender()
 }
 
 function dirPathFromFilePath(p: string) {
@@ -2445,12 +2562,18 @@ async function copySelectedPath() {
 
 function refreshClipSelect(clips: any[]) {
   playbackState.currentClips = Array.isArray(clips) ? clips.slice() : []
-  clipSelect.replaceChildren()
+  const nextClipSignature = playbackState.currentClips
+    .map((clip: any, index: number) => `${index}:${clip?.name?.trim?.() ? clip.name.trim() : `动画 ${index + 1}`}`)
+    .join('|')
+  const clipOptionsNeedRebuild = clipSelectSignature !== nextClipSignature || clipSelect.options.length !== playbackState.currentClips.length
+  clipSelectSignature = nextClipSignature
   if (!clips || clips.length === 0) {
     playbackState.currentClipIndex = 0
-    const opt = el('option', '', '无动画') as HTMLOptionElement
-    opt.value = '0'
-    clipSelect.append(opt)
+    if (clipSelect.options.length !== 1 || clipSelect.options[0]?.text !== '无动画') {
+      const opt = el('option', '', '无动画') as HTMLOptionElement
+      opt.value = '0'
+      clipSelect.replaceChildren(opt)
+    }
     clipSelect.disabled = true
     playBtn.disabled = true
     stepBackBtn.disabled = true
@@ -2458,16 +2581,27 @@ function refreshClipSelect(clips: any[]) {
     timeline.disabled = true
     frameLabel.textContent = '帧: -/-'
     playBtn.textContent = '播放'
-    renderTakeList()
+    scheduleTakeListRender(true)
     applyTakeDockCollapsed(true)
     return
   }
   applyTakeDockCollapsed(false)
-  clips.forEach((c: any, i: number) => {
-    const opt = el('option', '', c.name?.trim() ? c.name : `动画 ${i + 1}`) as HTMLOptionElement
-    opt.value = String(i)
-    clipSelect.append(opt)
-  })
+  if (clipOptionsNeedRebuild) {
+    clipSelect.replaceChildren()
+    clips.forEach((c: any, i: number) => {
+      const opt = el('option', '', c.name?.trim() ? c.name : `动画 ${i + 1}`) as HTMLOptionElement
+      opt.value = String(i)
+      clipSelect.append(opt)
+    })
+  } else {
+    clips.forEach((c: any, i: number) => {
+      const label = c.name?.trim() ? c.name : `动画 ${i + 1}`
+      const opt = clipSelect.options[i]
+      if (!opt) return
+      if (opt.text !== label) opt.text = label
+      if (opt.value !== String(i)) opt.value = String(i)
+    })
+  }
   clipSelect.disabled = false
   playBtn.disabled = false
   stepBackBtn.disabled = false
@@ -2479,7 +2613,7 @@ function refreshClipSelect(clips: any[]) {
   playbackState.currentClipIndex = Math.max(0, Math.min(clips.length - 1, remembered))
   clipSelect.value = String(playbackState.currentClipIndex)
   viewer.setClip(playbackState.currentClipIndex)
-  renderTakeList()
+  scheduleTakeListRender(true)
 }
 
 let lastUiFrame = -1
@@ -2488,6 +2622,7 @@ let lastUiAt = 0
 
 viewer.setOnFrame((info) => {
   const now = performance.now()
+  const playing = viewer.isPlaying()
   if (info.totalFrames <= 0) {
     frameLabel.textContent = '帧: -/-'
     frameHud.textContent = '-'
@@ -2495,7 +2630,8 @@ viewer.setOnFrame((info) => {
     return
   }
   const frameChanged = info.currentFrame !== lastUiFrame || info.totalFrames !== lastUiTotal
-  if (!frameChanged && now - lastUiAt < 80) return
+  if (playing && !frameChanged) return
+  if (!playing && !frameChanged && now - lastUiAt < 80) return
   lastUiAt = now
   lastUiFrame = info.currentFrame
   lastUiTotal = info.totalFrames
@@ -2503,7 +2639,8 @@ viewer.setOnFrame((info) => {
   frameHud.textContent = String(info.currentFrame)
   if (playbackState.timelineDragging) return
   const t = info.duration > 0 ? info.time / info.duration : 0
-  timeline.value = String(Math.round(t * 1000))
+  const nextTimeline = String(Math.round(t * 1000))
+  if (timeline.value !== nextTimeline) timeline.value = nextTimeline
 })
 
 clipSelect.onchange = () => {
@@ -2512,7 +2649,7 @@ clipSelect.onchange = () => {
 }
 
 takeFilterSelect.onchange = () => {
-  renderTakeList()
+  scheduleTakeListRender(true)
 }
 
 playBtn.onclick = () => {
@@ -2785,6 +2922,16 @@ function visibleDirs() {
   })
 }
 
+function normalizeSelectedDirForCurrentMode() {
+  const dirs = visibleDirs()
+  const current = getSelectedDir() ?? ''
+  if (!current) return false
+  if (dirs.includes(current)) return false
+  const fallback = dirs.includes('') ? '' : dirs[0] ?? ''
+  setSelectedDir(fallback)
+  return true
+}
+
 function ensureSelectedDirVisible() {
   const row = dirTree.querySelector<HTMLElement>('.dirRow.active')
   if (!row) return
@@ -2897,12 +3044,17 @@ async function openRootDir(dir: string) {
     setStatus('桌面端桥接未加载，请重启应用后再试')
     return
   }
+  const requestToken = ++openRootRequestToken
   await flushPendingIndexSave()
+  if (requestToken !== openRootRequestToken) return
   markBrowseInteraction()
+  glbWriteQueue?.invalidate()
+  prefetcher?.cancelScheduled()
   const prevRootDir = browserState.rootDir
   const reopenSameRoot =
     !!prevRootDir && prevRootDir.toLowerCase() === dir.toLowerCase()
   const nextCacheRootDir = await resolveCacheRootDir(api, dir)
+  if (requestToken !== openRootRequestToken) return
   const rootMeta = createRootSessionMeta(dir, nextCacheRootDir)
   browserState.rootDir = rootMeta.rootDir
   rootLabel.textContent = dir
@@ -2942,6 +3094,7 @@ async function openRootDir(dir: string) {
   browserState.fbxLoaded = resetPatch.fbxLoaded
   try {
     tagsDb = await api.tagsGetAll()
+    if (requestToken !== openRootRequestToken) return
     refreshTagsDbLower()
     renderTagFilters()
     browserState.indexLoaded = resetPatch.indexLoaded
@@ -2949,13 +3102,18 @@ async function openRootDir(dir: string) {
     if (reopenSameRoot) {
       setStatus('刷新清单: 扫描FBX/缩略图…')
       await ensureFbxLoaded(true)
+      if (requestToken !== openRootRequestToken) return
       await ensureThumbsLoaded(true)
+      if (requestToken !== openRootRequestToken) return
       await saveIndexPartial(true)
+      if (requestToken !== openRootRequestToken) return
       rebuildDirCacheCounts()
     }
     await ensureDataForMode()
+    if (requestToken !== openRootRequestToken) return
     scheduleMotionWarmup(1800)
   } catch (e) {
+    if (requestToken !== openRootRequestToken) return
     const msg = e instanceof Error ? e.message : String(e ?? '')
     const short = msg ? msg.replace(/\s+/g, ' ').slice(0, 120) : ''
     setStatus(short ? `扫描失败: ${short}` : '扫描失败（权限/路径/桥接异常）')
@@ -2969,8 +3127,10 @@ async function openRootDir(dir: string) {
       recentFolders: browserState.recentFolders,
       maxRecentFolders: MAX_RECENT_FOLDERS
     })
+    if (requestToken !== openRootRequestToken) return
     renderRecentFolders()
   } catch {
+    if (requestToken !== openRootRequestToken) return
     flashStatus('目录已打开，但最近目录写入失败', 1500)
   }
 }

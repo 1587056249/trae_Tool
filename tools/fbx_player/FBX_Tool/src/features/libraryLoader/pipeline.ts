@@ -16,8 +16,9 @@ type LoaderApi = {
 
 type ViewerPort = {
   showCachedModel: (root: THREE.Object3D, clips: THREE.AnimationClip[]) => void | Promise<void>
-  loadGlb: (arrayBuffer: ArrayBuffer, disposePrev?: boolean) => Promise<{ root: THREE.Object3D; clips: THREE.AnimationClip[] }>
-  loadFbx: (arrayBuffer: ArrayBuffer, disposePrev?: boolean) => Promise<{ root: THREE.Object3D; clips: THREE.AnimationClip[] }>
+  parseGlb: (arrayBuffer: ArrayBuffer) => Promise<{ root: THREE.Object3D; clips: THREE.AnimationClip[] }>
+  parseFbx: (arrayBuffer: ArrayBuffer) => Promise<{ root: THREE.Object3D; clips: THREE.AnimationClip[] }>
+  disposeModel?: (root: THREE.Object3D) => void
 }
 
 export async function loadSelectedFile(args: {
@@ -40,6 +41,7 @@ export async function loadSelectedFile(args: {
   rebuildDirCacheCounts: () => void
   refreshClipSelect: (clips: THREE.AnimationClip[]) => void
   onLoaded: (file: FileEntry) => void
+  isCurrentSelection?: () => boolean
   setStatus: (text: string) => void
   flashStatus: (text: string, ms: number) => void
   schedulePrefetch?: (token: number) => void
@@ -66,6 +68,7 @@ export async function loadSelectedFile(args: {
     rebuildDirCacheCounts,
     refreshClipSelect,
     onLoaded,
+    isCurrentSelection,
     setStatus,
     flashStatus,
     schedulePrefetch,
@@ -73,15 +76,32 @@ export async function loadSelectedFile(args: {
     cacheMotionFeatures
   } = args
 
+  const deferNonCritical = (work: () => void) => {
+    window.setTimeout(work, 0)
+  }
+  const stillCurrent = () => (isCurrentSelection ? isCurrentSelection() : true)
+  const setStatusCurrent = (text: string) => {
+    if (!stillCurrent()) return
+    setStatus(text)
+  }
+  const flashStatusCurrent = (text: string, ms: number) => {
+    if (!stillCurrent()) return
+    flashStatus(text, ms)
+  }
+
   const k = cacheKey(file.path)
   const cached = modelCache.get(k)
   if (cached) {
     await Promise.resolve(viewer.showCachedModel(cached.root, cached.clips))
+    if (!stillCurrent()) return
     onLoaded(file)
-    refreshClipSelect(cached.clips)
-    setStatus('')
-    flashStatus('缓存:内存', 450)
-    if (prefetchEnabled) schedulePrefetch?.(token)
+    setStatusCurrent('')
+    deferNonCritical(() => {
+      if (!stillCurrent()) return
+      refreshClipSelect(cached.clips)
+      flashStatusCurrent('缓存:内存', 450)
+      if (prefetchEnabled) schedulePrefetch?.(token)
+    })
     return
   }
 
@@ -94,7 +114,7 @@ export async function loadSelectedFile(args: {
   const fileStat = await api.fileStat(file.path)
   if (fileStat && Number(fileStat.size) > maxFbxBytes) {
     const sizeText = formatBytes(fileStat.size)
-    setStatus(sizeText ? `文件过大(${sizeText})，建议导出骨骼Only/拆分后再预览` : '文件过大，建议导出骨骼Only/拆分后再预览')
+    setStatusCurrent(sizeText ? `文件过大(${sizeText})，建议导出骨骼Only/拆分后再预览` : '文件过大，建议导出骨骼Only/拆分后再预览')
     return
   }
 
@@ -117,16 +137,24 @@ export async function loadSelectedFile(args: {
       const gb = await api.readFile(decision.glbPath)
       if (gb) {
         const ab = gb.buffer.slice(gb.byteOffset, gb.byteOffset + gb.byteLength)
-        const { root, clips } = await viewer.loadGlb(ab, false)
+        const { root, clips } = await viewer.parseGlb(ab)
+        if (!stillCurrent()) {
+          viewer.disposeModel?.(root)
+          return
+        }
+        await Promise.resolve(viewer.showCachedModel(root, clips))
         const bytes = Math.max(0, gb.byteLength | 0)
         modelCache.set(k, { root, clips, bytes }, k)
         onLoaded(file)
-        refreshClipSelect(clips)
-        setStatus('')
-        flashStatus('缓存:磁盘', 450)
-        if (fileStat) void cacheMotionFeatures?.(file, fileStat, clips)
-        if (!clips.length) flashStatus('无动画', 900)
-        if (prefetchEnabled) schedulePrefetch?.(token)
+        setStatusCurrent('')
+        deferNonCritical(() => {
+          if (!stillCurrent()) return
+          refreshClipSelect(clips)
+          flashStatusCurrent('缓存:磁盘', 450)
+          if (fileStat) void cacheMotionFeatures?.(file, fileStat, clips)
+          if (!clips.length) flashStatusCurrent('无动画', 900)
+          if (prefetchEnabled) schedulePrefetch?.(token)
+        })
         return
       }
     }
@@ -141,25 +169,33 @@ export async function loadSelectedFile(args: {
     }
   } catch {}
 
-  setStatus(cacheReason ? `解析FBX（${cacheReason}）…` : '解析FBX…')
+  setStatusCurrent(cacheReason ? `解析FBX（${cacheReason}）…` : '解析FBX…')
   const buf = await api.readFile(file.path)
   if (!buf) {
-    setStatus('读取失败')
+    setStatusCurrent('读取失败')
     return
   }
 
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
   try {
-    const { root, clips } = await viewer.loadFbx(ab, false)
+    const { root, clips } = await viewer.parseFbx(ab)
+    if (!stillCurrent()) {
+      viewer.disposeModel?.(root)
+      return
+    }
+    await Promise.resolve(viewer.showCachedModel(root, clips))
     const bytes = Math.max(0, buf.byteLength | 0)
     modelCache.set(k, { root, clips, bytes }, k)
     onLoaded(file)
-    refreshClipSelect(clips)
-    setStatus('')
-    if (fileStat) void cacheMotionFeatures?.(file, fileStat, clips)
-    if (!clips.length) flashStatus('无动画', 900)
-    if (prefetchEnabled) schedulePrefetch?.(token)
-    if (fileStat && Number(fileStat.size) <= autoGlbCacheBytes) enqueueGlbWrite?.(file, fileStat, token)
+    setStatusCurrent('')
+    deferNonCritical(() => {
+      if (!stillCurrent()) return
+      refreshClipSelect(clips)
+      if (fileStat) void cacheMotionFeatures?.(file, fileStat, clips)
+      if (!clips.length) flashStatusCurrent('无动画', 900)
+      if (prefetchEnabled) schedulePrefetch?.(token)
+      if (fileStat && Number(fileStat.size) <= autoGlbCacheBytes) enqueueGlbWrite?.(file, fileStat, token)
+    })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e ?? '')
     const short = msg ? msg.replace(/\s+/g, ' ').slice(0, 140) : ''
@@ -168,7 +204,7 @@ export async function loadSelectedFile(args: {
         ? (e.stack.split('\n').map((s) => s.trim()).filter((s) => s.startsWith('at '))[0] ?? '')
         : ''
     const tail = stackLine ? ` ${stackLine.replace(/\s+/g, ' ').slice(0, 140)}` : ''
-    setStatus(short ? `解析失败: ${short}${tail}` : `解析失败${tail}`)
+    setStatusCurrent(short ? `解析失败: ${short}${tail}` : `解析失败${tail}`)
     if (rootDir && typeof api.failuresAppend === 'function') {
       void api.failuresAppend(rootDir, {
         at: new Date().toISOString(),

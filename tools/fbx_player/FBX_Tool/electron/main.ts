@@ -10,6 +10,8 @@ const isDev = Boolean(process.env.VITE_DEV_SERVER_URL)
 let mainWindow: BrowserWindow | null = null
 let lastRootDir: string | null = null
 const EXCLUDED_SCAN_DIR_NAMES = new Set(['rig'])
+const jsonWriteCache = new Map<string, string>()
+let indexWriteQueue = Promise.resolve()
 
 function isPathUnderRoot(filePath: string) {
   if (!lastRootDir) return false
@@ -122,8 +124,124 @@ function indexFilePath(rootDir: string) {
   return path.join(rootDir, '_fbxtool_index.json')
 }
 
+type IndexSectionName = 'glbCache' | 'motionFeatures'
+const INDEX_SECTION_NAMES: IndexSectionName[] = ['glbCache', 'motionFeatures']
+
+function legacyIndexSectionFileName(section: IndexSectionName) {
+  return `_fbxtool_index.${section}.json`
+}
+
+function versionedIndexSectionFileName(section: IndexSectionName, generation: string) {
+  return `_fbxtool_index.${section}.${generation}.json`
+}
+
+function indexSectionFilePath(rootDir: string, fileName: string) {
+  return path.join(rootDir, fileName)
+}
+
+function resolveIndexSectionFileName(indexDoc: any, section: IndexSectionName) {
+  const strategy = String(indexDoc?.sections?.strategy ?? '')
+  const pointed = typeof indexDoc?.sections?.[section] === 'string' ? path.basename(String(indexDoc.sections[section])) : ''
+  if (strategy === 'sidecar-v2' && pointed) return pointed
+  return legacyIndexSectionFileName(section)
+}
+
+function isIndexSectionFileName(fileName: string, section: IndexSectionName) {
+  const lower = fileName.toLowerCase()
+  const legacy = legacyIndexSectionFileName(section).toLowerCase()
+  if (lower === legacy) return true
+  return lower.startsWith(`_fbxtool_index.${section.toLowerCase()}.`) && lower.endsWith('.json')
+}
+
+async function prepareIndexSectionSnapshot(args: {
+  rootDir: string
+  currentDoc: any
+  section: IndexSectionName
+  nextData: unknown
+}) {
+  const text = JSON.stringify(args.nextData ?? {})
+  const currentFileName = resolveIndexSectionFileName(args.currentDoc, args.section)
+  const currentPath = indexSectionFilePath(args.rootDir, currentFileName)
+  let currentText = jsonWriteCache.get(currentPath) ?? null
+  if (currentText == null && fssync.existsSync(currentPath)) {
+    try {
+      currentText = await fs.readFile(currentPath, 'utf-8')
+      jsonWriteCache.set(currentPath, currentText)
+    } catch {
+      currentText = null
+    }
+  }
+  if (currentText === text) {
+    return { fileName: currentFileName, writePath: null as string | null, text }
+  }
+  const generation = `${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`
+  const fileName = versionedIndexSectionFileName(args.section, generation)
+  return {
+    fileName,
+    writePath: indexSectionFilePath(args.rootDir, fileName),
+    text
+  }
+}
+
+async function pruneStaleIndexSectionFiles(rootDir: string, keepFileNames: Set<string>) {
+  let entries: import('node:fs').Dirent[]
+  try {
+    entries = (await fs.readdir(rootDir, { withFileTypes: true })) as unknown as import('node:fs').Dirent[]
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const name = String((entry as any).name)
+    const isSectionFile = INDEX_SECTION_NAMES.some((section) => isIndexSectionFileName(name, section))
+    if (!isSectionFile || keepFileNames.has(name)) continue
+    const filePath = indexSectionFilePath(rootDir, name)
+    try {
+      await fs.unlink(filePath)
+      jsonWriteCache.delete(filePath)
+    } catch {}
+  }
+}
+
 function glbCacheRootAbs(rootDir: string) {
   return path.join(rootDir, '_fbxtool_cache_glb')
+}
+
+async function readJsonFileMaybe(filePath: string) {
+  try {
+    if (!fssync.existsSync(filePath)) return null
+    const raw = await fs.readFile(filePath, 'utf-8')
+    jsonWriteCache.set(filePath, raw)
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+async function writeJsonAtomicIfChanged(filePath: string, text: string) {
+  const cached = jsonWriteCache.get(filePath)
+  if (cached === text) return true
+  if (cached == null && fssync.existsSync(filePath)) {
+    try {
+      const raw = await fs.readFile(filePath, 'utf-8')
+      jsonWriteCache.set(filePath, raw)
+      if (raw === text) return true
+    } catch {}
+  }
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
+  await fs.writeFile(tmp, text, 'utf-8')
+  await fs.rename(tmp, filePath)
+  jsonWriteCache.set(filePath, text)
+  return true
+}
+
+async function runSerializedIndexWrite<T>(work: () => Promise<T>) {
+  const next = indexWriteQueue.then(work, work)
+  indexWriteQueue = next.then(
+    () => undefined,
+    () => undefined
+  )
+  return next
 }
 
 async function pruneEmptyDirsUp(fromDir: string, stopDir: string) {
@@ -989,9 +1107,12 @@ app.whenReady().then(() => {
     const p = indexFilePath(r)
     if (!isPathUnderRoot(p)) return null
     try {
-      if (!fssync.existsSync(p)) return null
-      const raw = await fs.readFile(p, 'utf-8')
-      const parsed = JSON.parse(raw)
+      const parsed = await readJsonFileMaybe(p)
+      if (!parsed) return null
+      const glbSidecar = await readJsonFileMaybe(indexSectionFilePath(r, resolveIndexSectionFileName(parsed, 'glbCache')))
+      const motionSidecar = await readJsonFileMaybe(indexSectionFilePath(r, resolveIndexSectionFileName(parsed, 'motionFeatures')))
+      if (glbSidecar && typeof glbSidecar === 'object') parsed.glbCache = glbSidecar
+      if (motionSidecar && typeof motionSidecar === 'object') parsed.motionFeatures = motionSidecar
       return parsed
     } catch {
       return null
@@ -1007,6 +1128,22 @@ app.whenReady().then(() => {
     if (!isPathUnderRoot(p)) return false
     const safe = sanitizeIndexPayload(payload)
     if (!safe) return false
+    const currentDoc = await readJsonFileMaybe(p)
+    const glbSnapshot = await prepareIndexSectionSnapshot({
+      rootDir: r,
+      currentDoc,
+      section: 'glbCache',
+      nextData: safe.glbCache ?? {}
+    })
+    const motionSnapshot = await prepareIndexSectionSnapshot({
+      rootDir: r,
+      currentDoc,
+      section: 'motionFeatures',
+      nextData: safe.motionFeatures ?? {}
+    })
+    const glbSectionPath = indexSectionFilePath(r, glbSnapshot.fileName)
+    const motionSectionPath = indexSectionFilePath(r, motionSnapshot.fileName)
+    if (!isPathUnderRoot(glbSectionPath) || !isPathUnderRoot(motionSectionPath)) return false
     const doc = {
       version: safe.version ?? 1,
       note: 'FBXTool 动作库索引缓存（FBX/图集/GLB 缓存索引），请勿删除。删除后下次打开会重新扫描/重建。',
@@ -1014,18 +1151,26 @@ app.whenReady().then(() => {
       updatedAt: new Date().toISOString(),
       fbx: safe.fbx ?? { files: [] },
       thumbs: safe.thumbs ?? { files: [] },
-      glbCache: safe.glbCache ?? {},
       thumbHash: safe.thumbHash ?? {},
-      motionFeatures: safe.motionFeatures ?? {}
+      sections: {
+        strategy: 'sidecar-v2',
+        glbCache: glbSnapshot.fileName,
+        motionFeatures: motionSnapshot.fileName,
+        glbCacheCount: Object.keys(safe.glbCache ?? {}).length,
+        motionFeatureCount: Object.keys(safe.motionFeatures ?? {}).length
+      }
     }
-    try {
-      const tmp = p + '.tmp'
-      await fs.writeFile(tmp, JSON.stringify(doc, null, 2), 'utf-8')
-      await fs.rename(tmp, p)
-      return true
-    } catch {
-      return false
-    }
+    return runSerializedIndexWrite(async () => {
+      try {
+        if (glbSnapshot.writePath) await writeJsonAtomicIfChanged(glbSnapshot.writePath, glbSnapshot.text)
+        if (motionSnapshot.writePath) await writeJsonAtomicIfChanged(motionSnapshot.writePath, motionSnapshot.text)
+        await writeJsonAtomicIfChanged(p, JSON.stringify(doc, null, 2))
+        await pruneStaleIndexSectionFiles(r, new Set([glbSnapshot.fileName, motionSnapshot.fileName]))
+        return true
+      } catch {
+        return false
+      }
+    })
   })
 
   ipcMain.handle('shell:showItemInFolder', async (_evt, filePath: string) => {

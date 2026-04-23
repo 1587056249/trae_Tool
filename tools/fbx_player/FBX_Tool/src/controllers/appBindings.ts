@@ -17,14 +17,18 @@ export function bindTimelineInteractions(
   viewer: ViewerPort,
   setTimelineDragging: (on: boolean) => void
 ) {
+  const stopDragging = () => {
+    setTimelineDragging(false)
+  }
   ui.timeline.addEventListener('pointerdown', () => {
     setTimelineDragging(true)
     viewer.pause()
     ui.playBtn.textContent = '播放'
   })
-  ui.timeline.addEventListener('pointerup', () => {
-    setTimelineDragging(false)
-  })
+  ui.timeline.addEventListener('pointerup', stopDragging)
+  ui.timeline.addEventListener('pointercancel', stopDragging)
+  ui.timeline.addEventListener('lostpointercapture', stopDragging)
+  window.addEventListener('pointerup', stopDragging)
   ui.timeline.oninput = () => {
     const v = Number(ui.timeline.value) / 1000
     viewer.setNormalizedTime(v)
