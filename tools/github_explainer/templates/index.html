@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GitHub 项目解释器（本机）</title>
+    <style>
+      body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Arial; margin: 0; background: #0b0f14; color: #e6edf3; }
+      a { color: #79c0ff; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .wrap { max-width: 1100px; margin: 0 auto; padding: 20px; }
+      .row { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 16px; align-items: start; }
+      .card { background: #111824; border: 1px solid #223044; border-radius: 10px; padding: 14px; }
+      .muted { color: #9fb1c5; }
+      .top { display: flex; gap: 10px; flex-wrap: wrap; }
+      input[type="text"] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #223044; background: #0b1220; color: #e6edf3; }
+      select { padding: 10px; border-radius: 8px; border: 1px solid #223044; background: #0b1220; color: #e6edf3; }
+      button { padding: 10px 12px; border-radius: 8px; border: 1px solid #223044; background: #1f6feb; color: #fff; cursor: pointer; }
+      button.secondary { background: #0b1220; }
+      .list { display: flex; flex-direction: column; gap: 10px; }
+      .repo { border: 1px solid #223044; border-radius: 10px; padding: 12px; background: #0b1220; }
+      .repo h3 { margin: 0 0 6px 0; font-size: 16px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+      .repo .meta { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #9fb1c5; }
+      .repo .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+      pre { white-space: pre-wrap; word-break: break-word; background: #0b1220; border: 1px solid #223044; padding: 10px; border-radius: 10px; overflow: auto; }
+      .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #223044; background: #111824; font-size: 12px; color: #9fb1c5; }
+      .err { border-color: #8b3a3a; background: #1b1111; }
+      .mini { font-size: 12px; color: #9fb1c5; }
+      .awesome { margin-top: 12px; border: 1px solid #223044; border-radius: 10px; background: #0b1220; padding: 12px; }
+      .awesome summary { cursor: pointer; color: #9fb1c5; font-size: 13px; list-style: none; }
+      .awesome summary::-webkit-details-marker { display: none; }
+      .awesome-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+      .awesome-grid > div { min-width: 0; }
+      .awesome-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+      .awesome-item { border: 1px solid #223044; border-radius: 10px; padding: 10px; background: #111824; }
+      .awesome-item label { display: flex; gap: 8px; align-items: baseline; }
+      .awesome-item input[type="checkbox"] { transform: translateY(1px); }
+      .awesome-item .ctx { margin-top: 6px; color: #9fb1c5; font-size: 12px; }
+      .r-title { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+      .r-title h3 { margin: 0; font-size: 16px; }
+      .r-section { margin-top: 12px; }
+      .r-section h4 { margin: 0 0 6px 0; font-size: 13px; color: #9fb1c5; }
+      .r-section ul { margin: 0; padding-left: 18px; }
+      .r-section li { margin: 4px 0; }
+      .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; border: 1px solid #223044; }
+      .badge.rec { background: rgba(31,111,235,0.18); color: #79c0ff; }
+      .badge.cau { background: rgba(245,158,11,0.18); color: #fbbf24; }
+      .badge.avd { background: rgba(239,68,68,0.18); color: #fca5a5; }
+      details.r-section { border: 1px solid #223044; background: #0b1220; border-radius: 10px; padding: 10px; }
+      details.r-section + details.r-section { margin-top: 10px; }
+      details.r-section summary { cursor: pointer; color: #9fb1c5; font-size: 13px; list-style: none; }
+      details.r-section summary::-webkit-details-marker { display: none; }
+      details.r-section[open] summary { color: #e6edf3; }
+      details.r-section ul, details.r-section ol { margin: 8px 0 0 0; padding-left: 18px; }
+      details.r-section li { margin: 4px 0; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card">
+        <h2 style="margin: 0 0 6px 0;">GitHub 项目解释器（本机）</h2>
+        <div class="muted">输入链接/关键词，生成“是否建议下载”的中文结论式报告。</div>
+        <div class="muted" style="margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap;">
+          <span class="pill">LLM: {{ openai_model }}</span>
+          <span class="pill">Base: {{ openai_base_url }}</span>
+          {% if has_github_token %}<span class="pill">GitHub Token 已配置</span>{% else %}<span class="pill">GitHub Token 未配置</span>{% endif %}
+          <a href="/settings">设置</a>
+        </div>
+        {% if error %}
+          <div class="card err" style="margin-top: 12px;">
+            <div><strong>错误</strong></div>
+            <div class="muted" style="margin-top: 6px;">{{ error }}</div>
+          </div>
+        {% endif %}
+      </div>
+
+      <div class="row" style="margin-top: 16px;">
+        <div class="card">
+          <form method="get" action="/" class="top">
+            <div style="flex: 1; min-width: 240px;">
+              <div class="muted" style="margin-bottom: 6px;">搜索（项目名/用途关键词）</div>
+              <input type="text" name="q" value="{{ q }}" placeholder="例如：本地知识库问答 / comfy / agent 框架" />
+            </div>
+            <div style="min-width: 180px;">
+              <div class="muted" style="margin-bottom: 6px;">榜单类型</div>
+              <select name="view">
+                <option value="hot" {% if view=="hot" %}selected{% endif %}>近7天新项目</option>
+                <option value="monthly_new" {% if view=="monthly_new" %}selected{% endif %}>月度新项目</option>
+                <option value="monthly_hot" {% if view=="monthly_hot" %}selected{% endif %}>月度活跃榜</option>
+                <option value="top" {% if view=="top" %}selected{% endif %}>总榜单（历史stars）</option>
+              </select>
+            </div>
+            <div style="min-width: 220px;">
+              <div class="muted" style="margin-bottom: 6px;">热门榜单语言</div>
+              <select name="language">
+                <option value="" {% if language=="" %}selected{% endif %}>全部</option>
+                <option value="Python" {% if language=="Python" %}selected{% endif %}>Python</option>
+                <option value="TypeScript" {% if language=="TypeScript" %}selected{% endif %}>TypeScript</option>
+                <option value="JavaScript" {% if language=="JavaScript" %}selected{% endif %}>JavaScript</option>
+                <option value="Go" {% if language=="Go" %}selected{% endif %}>Go</option>
+                <option value="Rust" {% if language=="Rust" %}selected{% endif %}>Rust</option>
+              </select>
+            </div>
+            <div style="min-width: 220px;">
+              <div class="muted" style="margin-bottom: 6px;">主题关键词（可选）</div>
+              <input type="text" name="topic" value="{{ topic }}" placeholder="例如：AI / agent / tools" />
+            </div>
+            <div style="align-self: end;">
+              <button type="submit">刷新</button>
+            </div>
+          </form>
+
+          <details class="awesome">
+            <summary>从 awesome 导入候选（可选）</summary>
+            <div class="awesome-grid">
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">awesome 仓库</div>
+                <input id="awesomeRepo" type="text" value="sindresorhus/awesome" />
+              </div>
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">关键词（空格分隔，可选）</div>
+                <input id="awesomeKeywords" type="text" value="AI agent tools" />
+              </div>
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">导入数量</div>
+                <input id="awesomeLimit" type="text" value="40" />
+              </div>
+              <div style="align-self: end;">
+                <button id="btnAwesomeImport" type="button">导入</button>
+              </div>
+            </div>
+            <div class="mini" style="margin-top: 10px;">从 README 链接中提取仓库候选，勾选后可批量生成报告（最多 20 个）。</div>
+            <div id="awesomeBox" class="awesome-list"></div>
+            <div id="awesomeActions" class="actions" style="margin-top: 10px; display: none;">
+              <button id="btnAwesomeSelectAll" type="button" class="secondary">全选/取消</button>
+              <button id="btnAwesomeExpand" type="button" class="secondary">展开一层</button>
+              <button id="btnAwesomeBatch" type="button">批量生成报告</button>
+            </div>
+          </details>
+
+          <div style="margin-top: 14px;" class="muted">
+            {% if mode == "hot" %}
+              热门榜单：近 7 天新建仓库按 stars 排序（近似 Trending）
+            {% elif mode == "monthly_new" %}
+              月度榜单：近 30 天新建仓库按 stars 排序
+            {% elif mode == "monthly_hot" %}
+              月度活跃榜：近 30 天有更新的仓库按 stars 排序
+            {% elif mode == "top" %}
+              总榜单：历史 stars 排序（默认筛 stars>1000）
+            {% else %}
+              搜索结果：按 stars 排序
+            {% endif %}
+          </div>
+
+          <div class="list" style="margin-top: 12px;">
+            {% for r in items %}
+              <div class="repo" data-repo="{{ r.full_name }}">
+                <h3>
+                  <a href="{{ r.html_url }}" target="_blank" rel="noreferrer">{{ r.full_name }}</a>
+                  {% if r.language %}<span class="pill">{{ r.language }}</span>{% endif %}
+                </h3>
+                {% if r.description %}
+                  <div class="muted">{{ r.description }}</div>
+                {% endif %}
+                <div class="meta" style="margin-top: 8px;">
+                  <span>★ {{ r.stargazers_count }}</span>
+                  <span>Fork {{ r.forks_count }}</span>
+                  <span>Issue {{ r.open_issues_count }}</span>
+                  {% if r.pushed_at %}<span>更新 {{ r.pushed_at }}</span>{% endif %}
+                </div>
+                <div class="actions">
+                  <button type="button" class="gen">生成报告</button>
+                  <form method="post" action="/save" style="margin: 0;">
+                    <input type="hidden" name="repo_full_name" value="{{ r.full_name }}" />
+                    <input type="hidden" name="next_url" value="/?q={{ q }}&language={{ language }}" />
+                    {% if r.full_name in saved %}
+                      <button type="submit" class="secondary">取消收藏</button>
+                    {% else %}
+                      <button type="submit" class="secondary">收藏</button>
+                    {% endif %}
+                  </form>
+                </div>
+              </div>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="muted">报告</div>
+          {% if not has_llm %}
+            <div class="card err" style="margin-top: 10px;">
+              <div class="muted">未配置 OPENAI_API_KEY。可以先浏览榜单与候选；要生成报告需配置后重试。</div>
+            </div>
+          {% endif %}
+          <div id="batchBox" style="margin-top: 10px;"></div>
+          <div id="reportBox" style="margin-top: 10px;">
+            <div class="muted">点击“生成报告”后显示。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const reportBox = document.getElementById('reportBox')
+      const batchBox = document.getElementById('batchBox')
+      const awesomeRepo = document.getElementById('awesomeRepo')
+      const awesomeKeywords = document.getElementById('awesomeKeywords')
+      const awesomeLimit = document.getElementById('awesomeLimit')
+      const awesomeBox = document.getElementById('awesomeBox')
+      const awesomeActions = document.getElementById('awesomeActions')
+      const btnAwesomeImport = document.getElementById('btnAwesomeImport')
+      const btnAwesomeSelectAll = document.getElementById('btnAwesomeSelectAll')
+      const btnAwesomeBatch = document.getElementById('btnAwesomeBatch')
+      let awesomeLastItems = []
+      async function postForm(url, data) {
+        const body = new URLSearchParams()
+        Object.keys(data).forEach(k => body.append(k, data[k]))
+        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body })
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          const msg = json.error || ('HTTP ' + res.status)
+          const detail = json.details ? ('\n' + json.details) : ''
+          throw new Error(msg + detail)
+        }
+        return json
+      }
+
+      async function getJson(url) {
+        const res = await fetch(url)
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(json.error || ('HTTP ' + res.status))
+        return json
+      }
+
+      function renderAwesome(items) {
+        awesomeLastItems = Array.isArray(items) ? items : []
+        awesomeBox.innerHTML = ''
+        if (!items || !items.length) {
+          awesomeActions.style.display = 'none'
+          awesomeBox.innerHTML = '<div class="mini">没有匹配到候选</div>'
+          return
+        }
+        awesomeActions.style.display = 'flex'
+        items.forEach((it) => {
+          const full = it.full_name || ''
+          const ctx = it.context || ''
+          const src = it.source || ''
+          const card = document.createElement('div')
+          card.className = 'awesome-item'
+          const label = document.createElement('label')
+          const cb = document.createElement('input')
+          cb.type = 'checkbox'
+          cb.className = 'awesome-cb'
+          cb.value = full
+          const link = document.createElement('a')
+          link.href = 'https://github.com/' + full
+          link.target = '_blank'
+          link.rel = 'noreferrer'
+          link.textContent = full
+          label.appendChild(cb)
+          label.appendChild(link)
+          card.appendChild(label)
+          if (ctx) {
+            const d = document.createElement('div')
+            d.className = 'ctx'
+            d.textContent = ctx
+            card.appendChild(d)
+          }
+          if (src) {
+            const d2 = document.createElement('div')
+            d2.className = 'ctx'
+            d2.textContent = '来源：' + src
+            card.appendChild(d2)
+          }
+          awesomeBox.appendChild(card)
+        })
+      }
+
+      function selectedAwesomeRepos() {
+        return Array.from(document.querySelectorAll('.awesome-cb'))
+          .filter(cb => cb.checked)
+          .map(cb => cb.value)
+          .filter(Boolean)
+      }
+
+      async function startBatch(repos) {
+        batchBox.innerHTML = '<div class="mini">批量生成中...</div>'
+        const d = await postForm('/api/batch_start', { repos_json: JSON.stringify(repos) })
+        const jobId = d.job_id
+        await pollBatch(jobId)
+      }
+
+      async function pollBatch(jobId) {
+        let keep = true
+        while (keep) {
+          const j = await getJson('/api/batch_status?job_id=' + encodeURIComponent(jobId))
+          const total = j.total || 0
+          const done = j.done || 0
+          const status = j.status || ''
+          const results = Array.isArray(j.results) ? j.results : []
+
+          batchBox.innerHTML = ''
+          const head = document.createElement('div')
+          head.className = 'mini'
+          head.textContent = '批量任务：' + status + ' · ' + done + '/' + total
+          batchBox.appendChild(head)
+
+          if (results.length) {
+            const list = document.createElement('div')
+            list.className = 'awesome-list'
+            results.slice(-20).forEach(r => {
+              const row = document.createElement('div')
+              row.className = 'awesome-item'
+              const name = r.repo_full_name || ''
+              const verdictMap = { recommend: '推荐', caution: '谨慎', avoid: '不建议' }
+              const v = verdictMap[r.verdict] || (r.error ? '失败' : '未知')
+              const top = document.createElement('div')
+              top.style.display = 'flex'
+              top.style.justifyContent = 'space-between'
+              top.style.gap = '10px'
+              const a = document.createElement('a')
+              a.href = '#'
+              a.textContent = name
+              a.addEventListener('click', async (e) => {
+                e.preventDefault()
+                reportBox.innerHTML = '<div class="muted">生成中...</div>'
+                try {
+                  const d2 = await postForm('/api/report', { repo_input: name })
+                  renderReport(d2)
+                } catch (err) {
+                  reportBox.innerHTML = '<div class="card err"><div><strong>生成失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+                }
+              })
+              const s = document.createElement('span')
+              s.className = 'pill'
+              s.textContent = v
+              top.appendChild(a)
+              top.appendChild(s)
+              row.appendChild(top)
+              if (r.one_liner) {
+                const d = document.createElement('div')
+                d.className = 'ctx'
+                d.textContent = r.one_liner
+                row.appendChild(d)
+              }
+              if (r.error) {
+                const d = document.createElement('div')
+                d.className = 'ctx'
+                d.textContent = r.error
+                row.appendChild(d)
+              }
+              list.appendChild(row)
+            })
+            batchBox.appendChild(list)
+          }
+
+          if (status === 'done' || status === 'cancelled') keep = false
+          if (keep) await new Promise(r => setTimeout(r, 1200))
+        }
+      }
+
+      function renderReport(d) {
+        const r = d.report || {}
+        const verdictMap = { recommend: '推荐', caution: '谨慎', avoid: '不建议' }
+        const verdict = verdictMap[r.verdict] || r.verdict || '未知'
+        const badgeClass = r.verdict === 'recommend' ? 'rec' : (r.verdict === 'avoid' ? 'avd' : 'cau')
+
+        function asList(v) { return Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()) : [] }
+        const reasons = asList(r.recommended_reasons).length ? asList(r.recommended_reasons) : asList(r.should_use_if)
+        const cautions = asList(r.cautions).length ? asList(r.cautions) : asList(r.setup_risks)
+        const howTo = asList(r.how_to_use).length ? asList(r.how_to_use) : asList(r.quickstart)
+
+        reportBox.innerHTML = ''
+        const top = document.createElement('div')
+        top.className = 'r-title'
+        const h = document.createElement('h3')
+        h.textContent = r.one_liner ? r.one_liner : '报告'
+        const badge = document.createElement('span')
+        badge.className = 'badge ' + badgeClass
+        badge.textContent = '结论：' + verdict
+        top.appendChild(h)
+        top.appendChild(badge)
+        reportBox.appendChild(top)
+
+        function addSection(title, items, opts) {
+          if (!items || !items.length) return
+          const o = opts || {}
+          const sec = document.createElement('details')
+          sec.className = 'r-section'
+          if (o.open) sec.open = true
+          const summary = document.createElement('summary')
+          summary.textContent = title
+          const list = document.createElement(o.ordered ? 'ol' : 'ul')
+          items.forEach(x => { const li = document.createElement('li'); li.textContent = x; list.appendChild(li) })
+          sec.appendChild(summary)
+          sec.appendChild(list)
+          reportBox.appendChild(sec)
+        }
+
+        addSection('推荐理由', reasons, { open: true })
+        addSection('不推荐/注意', cautions, { open: true })
+        addSection('怎么用（3步）', howTo, { open: true, ordered: true })
+        addSection('你能马上做什么', asList(r.can_do), { open: false })
+        addSection('不适合下载', asList(r.avoid_if), { open: false })
+        addSection('常见误解澄清', asList(r.misunderstandings), { open: false })
+
+        if (r.maintenance) {
+          const ms = []
+          if (r.maintenance.activity_summary) ms.push(r.maintenance.activity_summary)
+          asList(r.maintenance.signals).forEach(x => ms.push('信号：' + x))
+          addSection('维护度', ms, { open: false })
+          addSection('红旗', asList(r.maintenance.red_flags), { open: false })
+        }
+
+        if (Array.isArray(r.alternatives) && r.alternatives.length) {
+          const items = r.alternatives
+            .map(x => {
+              const q = (x && x.query) ? String(x.query).trim() : ''
+              const w = (x && x.why) ? String(x.why).trim() : ''
+              if (!q) return ''
+              return w ? (q + ' — ' + w) : q
+            })
+            .filter(Boolean)
+          addSection('同类/替代（搜索词）', items, { open: false })
+        }
+
+        if (r.raw) addSection('原始输出（用于排错）', [String(r.raw).slice(0, 2000)], { open: false })
+        if (typeof r.confidence === 'number') addSection('置信度', [String(r.confidence)], { open: false })
+
+        const meta = document.createElement('div')
+        meta.className = 'muted'
+        meta.style.marginTop = '8px'
+        meta.textContent = (d.cached ? '缓存命中' : '新生成') + ' · ' + (d.repo_full_name || '') + ' @ ' + (d.commit_sha || '')
+        reportBox.appendChild(meta)
+      }
+
+      document.querySelectorAll('button.gen').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          const card = e.target.closest('[data-repo]')
+          const repo = card.getAttribute('data-repo')
+          reportBox.innerHTML = '<div class="muted">生成中...</div>'
+          try {
+            const d = await postForm('/api/report', { repo_input: repo })
+            renderReport(d)
+          } catch (err) {
+            reportBox.innerHTML = '<div class="card err"><div><strong>生成失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      })
+
+      if (btnAwesomeImport) {
+        btnAwesomeImport.addEventListener('click', async () => {
+          awesomeBox.innerHTML = '<div class="mini">导入中...</div>'
+          awesomeActions.style.display = 'none'
+          try {
+            const d = await postForm('/api/awesome_import', {
+              awesome_repo: awesomeRepo.value || 'sindresorhus/awesome',
+              keywords: awesomeKeywords.value || '',
+              limit: awesomeLimit.value || '40',
+            })
+            renderAwesome(d.items || [])
+          } catch (err) {
+            awesomeBox.innerHTML = '<div class="card err"><div><strong>导入失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      }
+
+      if (btnAwesomeSelectAll) {
+        btnAwesomeSelectAll.addEventListener('click', () => {
+          const cbs = Array.from(document.querySelectorAll('.awesome-cb'))
+          const anyUnchecked = cbs.some(cb => !cb.checked)
+          cbs.forEach(cb => cb.checked = anyUnchecked)
+        })
+      }
+
+      if (btnAwesomeBatch) {
+        btnAwesomeBatch.addEventListener('click', async () => {
+          const repos = selectedAwesomeRepos()
+          if (!repos.length) {
+            batchBox.innerHTML = '<div class="mini">请先勾选要生成的仓库</div>'
+            return
+          }
+          const picked = repos.slice(0, 20)
+          try {
+            await startBatch(picked)
+          } catch (err) {
+            batchBox.innerHTML = '<div class="card err"><div><strong>批量失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      }
+
+      const btnAwesomeExpand = document.getElementById('btnAwesomeExpand')
+      if (btnAwesomeExpand) {
+        btnAwesomeExpand.addEventListener('click', async () => {
+          const repos = selectedAwesomeRepos()
+          if (!repos.length) {
+            awesomeBox.innerHTML = '<div class="mini">请先勾选要展开的清单仓库</div>'
+            return
+          }
+          const picked = repos.slice(0, 10)
+          awesomeBox.innerHTML = '<div class="mini">展开中...</div>'
+          try {
+            const d = await postForm('/api/awesome_expand', {
+              repos_json: JSON.stringify(picked),
+              keywords: awesomeKeywords.value || '',
+              per_repo_limit: '40',
+              total_limit: '120',
+            })
+            renderAwesome(d.items || [])
+          } catch (err) {
+            awesomeBox.innerHTML = '<div class="card err"><div><strong>展开失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      }
+    </script>
+  </body>
+</html>
