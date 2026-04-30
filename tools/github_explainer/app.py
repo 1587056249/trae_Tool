@@ -232,6 +232,14 @@ def save(repo_full_name: str = Form(...), next_url: str = Form("/")):
         cache.save_repo(repo_full_name)
     return RedirectResponse(next_url, status_code=303)
 
+@app.post("/api/toggle_save")
+def api_toggle_save(repo_full_name: str = Form(...)):
+    if cache.is_saved(repo_full_name):
+        cache.unsave_repo(repo_full_name)
+        return {"repo_full_name": repo_full_name, "saved": False}
+    cache.save_repo(repo_full_name)
+    return {"repo_full_name": repo_full_name, "saved": True}
+
 
 @app.post("/api/report")
 def api_report(repo_input: str = Form(...)):
