@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>设置 - GitHub 项目解释器</title>
+    <style>
+      body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Arial; margin: 0; background: #0b0f14; color: #e6edf3; }
+      a { color: #79c0ff; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .wrap { max-width: 900px; margin: 0 auto; padding: 20px; }
+      .card { background: #111824; border: 1px solid #223044; border-radius: 10px; padding: 14px; }
+      .muted { color: #9fb1c5; }
+      label { display: block; margin-top: 12px; margin-bottom: 6px; color: #9fb1c5; }
+      input[type="text"], input[type="password"] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #223044; background: #0b1220; color: #e6edf3; }
+      button { margin-top: 14px; padding: 10px 12px; border-radius: 8px; border: 1px solid #223044; background: #1f6feb; color: #fff; cursor: pointer; }
+      select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #223044; background: #0b1220; color: #e6edf3; }
+      .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #223044; background: #111824; font-size: 12px; color: #9fb1c5; }
+      pre { white-space: pre-wrap; word-break: break-word; background: #0b1220; border: 1px solid #223044; padding: 10px; border-radius: 10px; overflow: auto; }
+      .row { display:flex; gap: 10px; flex-wrap: wrap; }
+      .row > div { flex: 1; min-width: 240px; }
+      .mini { font-size: 12px; color: #9fb1c5; }
+      .hint { margin-top: 8px; }
+      .btn-secondary { background: #111824; color: #e6edf3; }
+      .status { margin-top: 10px; font-size: 12px; color: #9fb1c5; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card">
+        <div style="display:flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+          <div>
+            <h2 style="margin: 0 0 6px 0;">设置</h2>
+            <div class="muted">保存到本机 `config.local.json`。环境变量（如果设置了）会覆盖本页配置。</div>
+          </div>
+          <div style="align-self: center;">
+            <a href="/">返回</a>
+          </div>
+        </div>
+
+        <div class="muted" style="margin-top: 10px;">
+          <span class="pill">支持平台：硅基流动 / OpenAI / 自定义（OpenAI 兼容）</span>
+          <span class="pill">可测试连通性 / 加载模型列表（/v1/models）</span>
+        </div>
+
+        {% if llm_status %}
+          <div class="card" style="margin-top: 12px;">
+            <div class="muted">{{ llm_status }}</div>
+          </div>
+        {% endif %}
+
+        <form method="post" action="/settings">
+          <label>GitHub Token（可选，但建议配置，避免限流）</label>
+          <input type="password" name="github_token" value="{{ github_token }}" placeholder="GITHUB_TOKEN" />
+
+          <div class="row">
+            <div>
+              <label>LLM（平台 + Base URL）</label>
+              <select id="llmProvider">
+                <option value="https://api.siliconflow.cn/v1">硅基流动（https://api.siliconflow.cn/v1）</option>
+                <option value="https://api.openai.com/v1">OpenAI（https://api.openai.com/v1）</option>
+                <option value="custom">自定义（OpenAI 兼容）</option>
+              </select>
+              <div class="mini hint">推荐从下拉选择，避免 Base URL 拼写错误；自定义时再手动填写。</div>
+            </div>
+            <div>
+              <label>LLM API Key</label>
+              <input id="openaiApiKey" type="password" name="openai_api_key" value="{{ openai_api_key }}" placeholder="OPENAI_API_KEY" />
+              <div class="mini hint">本页面不会展示你的 Key 明文；“测试连接”会用该 Key 发一次请求做校验。</div>
+            </div>
+          </div>
+
+          <label>LLM Base URL（自定义时填写；自动补全 https:// 与 /v1）</label>
+          <input id="openaiBaseUrlCustom" type="text" placeholder="例如：https://xxx.example.com/v1" />
+          <input id="openaiBaseUrlHidden" type="hidden" name="openai_base_url" value="{{ openai_base_url }}" />
+          <div class="row" style="margin-top: 8px;">
+            <div>
+              <button id="btnTestConn" type="submit" class="btn-secondary" formaction="/settings/test_llm">测试连接</button>
+            </div>
+            <div>
+              <button id="btnLoadModels" type="submit" class="btn-secondary" formaction="/settings/load_models">加载模型列表</button>
+            </div>
+          </div>
+          <div id="connStatus" class="status"></div>
+
+          <label>模型名称（从接口返回的可用模型中选择）</label>
+          <select id="modelSelect" name="openai_model">
+            {% if models and models|length > 0 %}
+              {% for m in models %}
+                <option value="{{ m }}" {% if openai_model==m %}selected{% endif %}>{{ m }}</option>
+              {% endfor %}
+            {% else %}
+              {% if openai_model %}
+                <option value="{{ openai_model }}" selected>{{ openai_model }}</option>
+              {% else %}
+                <option value="" selected>（请先点击“加载模型列表”）</option>
+              {% endif %}
+            {% endif %}
+          </select>
+          <div class="mini hint">为避免输错，这里不支持自由输入；先点“加载模型列表”再选择模型。</div>
+
+          <button type="submit">保存</button>
+        </form>
+
+        <div class="muted" style="margin-top: 14px;">PowerShell 配置示例</div>
+        <pre>$env:OPENAI_API_KEY="你的硅基流动Key"
+$env:OPENAI_BASE_URL="https://api.siliconflow.cn/v1"
+$env:OPENAI_MODEL="Qwen/Qwen2.5-7B-Instruct"</pre>
+      </div>
+    </div>
+
+    <script>
+      const providerSel = document.getElementById('llmProvider')
+      const apiKeyEl = document.getElementById('openaiApiKey')
+      const baseUrlCustomEl = document.getElementById('openaiBaseUrlCustom')
+      const baseUrlHiddenEl = document.getElementById('openaiBaseUrlHidden')
+      const modelSelect = document.getElementById('modelSelect')
+      const connStatus = document.getElementById('connStatus')
+
+      function normalizeBaseUrl(u) {
+        let x = (u || '').trim()
+        if (!x) return ''
+        if (!(x.startsWith('http://') || x.startsWith('https://'))) x = 'https://' + x
+        x = x.replace(/\/+$/g, '')
+        if (!x.endsWith('/v1')) x = x + '/v1'
+        return x
+      }
+
+      function setStatus(msg) {
+        if (!connStatus) return
+        connStatus.textContent = msg || ''
+      }
+
+      function guessProviderFromBaseUrl(u) {
+        const x = (u || '').toLowerCase()
+        if (x.includes('siliconflow')) return 'https://api.siliconflow.cn/v1'
+        if (x.includes('openai.com')) return 'https://api.openai.com/v1'
+        return 'custom'
+      }
+
+      function getSelectedBaseUrl() {
+        const v = providerSel.value
+        if (v === 'custom') return normalizeBaseUrl(baseUrlCustomEl.value)
+        return normalizeBaseUrl(v)
+      }
+
+      function applyBaseUrlUI() {
+        const v = providerSel.value
+        const isCustom = v === 'custom'
+        baseUrlCustomEl.style.display = isCustom ? 'block' : 'none'
+        if (!isCustom) baseUrlCustomEl.value = ''
+        const base = getSelectedBaseUrl()
+        baseUrlHiddenEl.value = base
+      }
+
+      function syncHiddenModel() {
+        // now modelSelect is named "openai_model" directly; no sync needed.
+      }
+
+      // init provider based on current base url
+      try {
+        const initProvider = guessProviderFromBaseUrl(baseUrlHiddenEl.value)
+        providerSel.value = initProvider
+        if (initProvider === 'custom') baseUrlCustomEl.value = baseUrlHiddenEl.value
+      } catch (e) {}
+
+      providerSel.addEventListener('change', () => {
+        applyBaseUrlUI()
+        setStatus('提示：切换平台后请点击“加载模型列表”刷新可选模型。')
+        setStatus('')
+      })
+
+      baseUrlCustomEl.addEventListener('blur', () => {
+        baseUrlCustomEl.value = normalizeBaseUrl(baseUrlCustomEl.value)
+        applyBaseUrlUI()
+        syncHiddenModel()
+      })
+
+      modelSelect.addEventListener('change', () => {
+        syncHiddenModel()
+      })
+
+      // before submit: ensure hidden base url is updated (works for all buttons)
+      document.querySelector('form').addEventListener('submit', () => {
+        applyBaseUrlUI()
+      })
+
+      // initial render
+      applyBaseUrlUI()
+      syncHiddenModel()
+
+      // Desktop(Tauri) 环境：GitHub 外链用系统默认浏览器打开（避免点击无反应）
+      document.addEventListener('click', async (e) => {
+        const t = e.target
+        if (!(t instanceof HTMLElement)) return
+        const a = t.closest('a')
+        if (!a) return
+        const href = a.getAttribute('href') || ''
+        const isGithub = href.startsWith('https://github.com/') || href.startsWith('https://www.github.com/')
+        const isTauri = !!(window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function')
+        if (isGithub && isTauri) {
+          e.preventDefault()
+          try {
+            await window.__TAURI_INTERNALS__.invoke('plugin:opener|open_url', { url: href })
+          } catch (_) {}
+        }
+      })
+    </script>
+  </body>
+</html>

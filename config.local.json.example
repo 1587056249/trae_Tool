@@ -1,0 +1,6 @@
+{
+  "GITHUB_TOKEN": "ghp_xxx_or_github_pat_xxx",
+  "OPENAI_API_KEY": "sk_xxx",
+  "OPENAI_BASE_URL": "https://api.openai.com/v1",
+  "OPENAI_MODEL": "gpt-4o-mini"
+}

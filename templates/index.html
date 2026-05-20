@@ -1,0 +1,924 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GitHub 项目解释器（本机）</title>
+    <style>
+      body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Arial; margin: 0; background: #0b0f14; color: #e6edf3; }
+      a { color: #79c0ff; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .wrap { max-width: 1100px; margin: 0 auto; padding: 20px; }
+      .header { position: sticky; top: 0; z-index: 50; padding: 12px 0 10px 0; background: rgba(11,15,20,0.92); backdrop-filter: blur(8px); }
+      .row { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 16px; align-items: start; }
+      .card { background: #111824; border: 1px solid #223044; border-radius: 10px; padding: 14px; }
+      .muted { color: #9fb1c5; }
+      .top { display: flex; gap: 10px; flex-wrap: wrap; }
+      input[type="text"] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #223044; background: #0b1220; color: #e6edf3; }
+      select { padding: 10px; border-radius: 8px; border: 1px solid #223044; background: #0b1220; color: #e6edf3; }
+      button { padding: 10px 12px; border-radius: 8px; border: 1px solid #223044; background: #1f6feb; color: #fff; cursor: pointer; }
+      button.secondary { background: #0b1220; }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      .list { display: flex; flex-direction: column; gap: 10px; }
+      .repo { border: 1px solid #223044; border-radius: 10px; padding: 12px; background: #0b1220; }
+      .repo h3 { margin: 0 0 6px 0; font-size: 16px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+      .repo .meta { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #9fb1c5; }
+      .repo .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+      pre { white-space: pre-wrap; word-break: break-word; background: #0b1220; border: 1px solid #223044; padding: 10px; border-radius: 10px; overflow: auto; }
+      .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #223044; background: #111824; font-size: 12px; color: #9fb1c5; }
+      .err { border-color: #8b3a3a; background: #1b1111; }
+      .mini { font-size: 12px; color: #9fb1c5; }
+      .awesome { margin-top: 12px; border: 1px solid #223044; border-radius: 10px; background: #0b1220; padding: 12px; }
+      .awesome summary { cursor: pointer; color: #9fb1c5; font-size: 13px; list-style: none; }
+      .awesome summary::-webkit-details-marker { display: none; }
+      .awesome-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+      .awesome-grid > div { min-width: 0; }
+      .awesome-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+      .awesome-item { border: 1px solid #223044; border-radius: 10px; padding: 10px; background: #111824; }
+      .awesome-item label { display: flex; gap: 8px; align-items: baseline; }
+      .awesome-item input[type="checkbox"] { transform: translateY(1px); }
+      .awesome-item .ctx { margin-top: 6px; color: #9fb1c5; font-size: 12px; }
+      .head-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+      .r-title { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+      .r-title h3 { margin: 0; font-size: 16px; }
+      .r-section { margin-top: 12px; }
+      .r-section h4 { margin: 0 0 6px 0; font-size: 13px; color: #9fb1c5; }
+      .r-section ul { margin: 0; padding-left: 18px; }
+      .r-section li { margin: 4px 0; }
+      .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; border: 1px solid #223044; }
+      .badge.rec { background: rgba(31,111,235,0.18); color: #79c0ff; }
+      .badge.cau { background: rgba(245,158,11,0.18); color: #fbbf24; }
+      .badge.avd { background: rgba(239,68,68,0.18); color: #fca5a5; }
+      .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+      .tab { display: inline-block; padding: 6px 10px; border-radius: 999px; border: 1px solid #223044; background: #0b1220; color: #9fb1c5; text-decoration: none; }
+      .tab:hover { text-decoration: none; border-color: #35517a; }
+      .tab.active { background: rgba(31,111,235,0.18); color: #79c0ff; border-color: rgba(31,111,235,0.6); }
+      details.r-section { border: 1px solid #223044; background: #0b1220; border-radius: 10px; padding: 10px; }
+      details.r-section + details.r-section { margin-top: 10px; }
+      details.r-section summary { cursor: pointer; color: #9fb1c5; font-size: 13px; list-style: none; }
+      details.r-section summary::-webkit-details-marker { display: none; }
+      details.r-section[open] summary { color: #e6edf3; }
+      details.r-section ul, details.r-section ol { margin: 8px 0 0 0; padding-left: 18px; }
+      details.r-section li { margin: 4px 0; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="header">
+        <div class="card">
+          <h2 style="margin: 0 0 6px 0;">GitHub 项目解释器（本机）</h2>
+          <div class="muted">输入链接/关键词，生成“是否建议下载”的中文结论式报告。</div>
+          <div class="muted head-actions" style="margin-top: 8px;">
+            <span class="pill">LLM: {{ openai_model }}</span>
+            <span class="pill">Base: {{ openai_base_url }}</span>
+            <span class="pill">访客：{{ favorites.guest_id_masked }}</span>
+            {% if has_github_token %}<span class="pill">GitHub Token 已配置</span>{% else %}<span class="pill">GitHub Token 未配置</span>{% endif %}
+            <a href="#savedPanel">收藏（<span id="savedCount">{{ favorites.saved_count }}</span>）</a>
+            <a href="/settings">设置</a>
+          </div>
+
+          <div class="tabs" aria-label="榜单类型">
+            <a class="tab {% if view=='hot' %}active{% endif %}" href="/?view=hot{% if language %}&language={{ language }}{% endif %}">近7天新项目</a>
+            <a class="tab {% if view=='monthly_new' %}active{% endif %}" href="/?view=monthly_new{% if language %}&language={{ language }}{% endif %}">月度新项目</a>
+            <a class="tab {% if view=='monthly_hot' %}active{% endif %}" href="/?view=monthly_hot{% if language %}&language={{ language }}{% endif %}">月度活跃榜</a>
+            <a class="tab {% if view=='top' %}active{% endif %}" href="/?view=top{% if language %}&language={{ language }}{% endif %}">总榜单</a>
+            <a class="tab {% if view=='hot_updates' %}active{% endif %}" href="/?view=hot_updates{% if language %}&language={{ language }}{% endif %}">热门更新</a>
+            <a class="tab {% if view=='favorites' %}active{% endif %}" href="/?view=favorites{% if language %}&language={{ language }}{% endif %}">收藏</a>
+          </div>
+
+          {% if error %}
+            <div class="card err" style="margin-top: 12px;">
+              <div><strong>错误</strong></div>
+              <div class="muted" style="margin-top: 6px;">{{ error }}</div>
+            </div>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="row" style="margin-top: 16px;">
+        <div class="card">
+          <form method="get" action="/" class="top">
+            <input type="hidden" name="view" value="{{ view }}" />
+            <div style="flex: 1; min-width: 240px;">
+              <div class="muted" style="margin-bottom: 6px;">搜索（项目名/用途关键词）</div>
+              <input type="text" name="q" value="{{ q }}" placeholder="例如：本地知识库问答 / comfy / agent 框架" />
+            </div>
+            <div style="min-width: 220px;">
+              <div class="muted" style="margin-bottom: 6px;">语言</div>
+              <select name="language">
+                <option value="" {% if language=="" %}selected{% endif %}>全部</option>
+                <option value="Python" {% if language=="Python" %}selected{% endif %}>Python</option>
+                <option value="TypeScript" {% if language=="TypeScript" %}selected{% endif %}>TypeScript</option>
+                <option value="JavaScript" {% if language=="JavaScript" %}selected{% endif %}>JavaScript</option>
+                <option value="Go" {% if language=="Go" %}selected{% endif %}>Go</option>
+                <option value="Rust" {% if language=="Rust" %}selected{% endif %}>Rust</option>
+              </select>
+            </div>
+            <div style="align-self: end;">
+              <button type="submit">刷新</button>
+            </div>
+          </form>
+
+          <details class="awesome">
+            <summary>从 awesome 导入候选（可选）</summary>
+            <div class="awesome-grid">
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">awesome 仓库</div>
+                <input id="awesomeRepo" type="text" value="sindresorhus/awesome" />
+              </div>
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">关键词（空格分隔，可选）</div>
+                <input id="awesomeKeywords" type="text" value="AI agent tools" />
+              </div>
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">导入数量</div>
+                <input id="awesomeLimit" type="text" value="40" />
+              </div>
+              <div style="align-self: end;">
+                <button id="btnAwesomeImport" type="button">导入</button>
+              </div>
+            </div>
+            <div class="mini" style="margin-top: 10px;">从 README 链接中提取仓库候选，勾选后可批量生成报告（最多 20 个）。</div>
+            <div id="awesomeBox" class="awesome-list"></div>
+            <div id="awesomeActions" class="actions" style="margin-top: 10px; display: none;">
+              <button id="btnAwesomeSelectAll" type="button" class="secondary">全选/取消</button>
+              <button id="btnAwesomeExpand" type="button" class="secondary">展开一层</button>
+              <button id="btnAwesomeBatch" type="button">批量生成报告</button>
+            </div>
+          </details>
+
+          <div style="margin-top: 14px;" class="muted">
+            {% if mode == "hot" %}
+              热门榜单：近 7 天新建仓库按 stars 排序（近似 Trending）
+            {% elif mode == "monthly_new" %}
+              月度榜单：近 30 天新建仓库按 stars 排序
+            {% elif mode == "monthly_hot" %}
+              月度活跃榜：近 30 天有更新的仓库按 stars 排序
+            {% elif mode == "hot_updates" %}
+              热门更新榜：近 7 天有更新的仓库按 stars 排序
+            {% elif mode == "favorites" %}
+              收藏列表：按最近收藏时间排序（可用搜索与语言筛选）
+            {% elif mode == "top" %}
+              总榜单：历史 stars 排序（默认筛 stars>1000）
+            {% else %}
+              搜索结果：按 stars 排序
+            {% endif %}
+          </div>
+
+          <div class="list" style="margin-top: 12px;">
+            {% for r in items %}
+              <div class="repo" data-repo="{{ r.full_name }}" data-has-report="{% if (r.full_name|lower) in report_keys %}1{% else %}0{% endif %}">
+                <h3>
+                  <a href="{{ r.html_url }}" target="_blank" rel="noreferrer">{{ r.full_name }}</a>
+                  {% if r.language %}<span class="pill">{{ r.language }}</span>{% endif %}
+                  {% if (r.full_name|lower) in report_keys %}<span class="pill" data-report-pill="1" style="border-color: rgba(31,111,235,0.5); color:#79c0ff;">已生成</span>{% endif %}
+                </h3>
+                {% if r.description %}
+                  <div class="muted">{{ r.description }}</div>
+                {% endif %}
+                <div class="meta" style="margin-top: 8px;">
+                  <span>★ {{ r.stargazers_count }}</span>
+                  <span>Fork {{ r.forks_count }}</span>
+                  <span>Issue {{ r.open_issues_count }}</span>
+                  {% if r.saved_at %}<span>收藏 {{ r.saved_at }}</span>{% endif %}
+                  {% if r.pushed_at %}<span>更新 {{ r.pushed_at }}</span>{% endif %}
+                </div>
+                <div class="actions">
+                  <button type="button" class="gen">{% if (r.full_name|lower) in report_keys %}查看报告{% else %}生成报告{% endif %}</button>
+                  <button
+                    type="button"
+                    class="secondary toggleSave"
+                    data-repo="{{ r.full_name }}"
+                    data-saved="{% if (r.full_name|lower) in saved_keys %}1{% else %}0{% endif %}"
+                  >
+                    {% if (r.full_name|lower) in saved_keys %}取消收藏{% else %}收藏{% endif %}
+                  </button>
+                </div>
+              </div>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="muted">报告</div>
+          {% if not has_llm %}
+            <div class="card err" style="margin-top: 10px;">
+              <div class="muted">未配置 OPENAI_API_KEY。可以先浏览榜单与候选；要生成报告需配置后重试。</div>
+            </div>
+          {% endif %}
+          <details class="awesome" id="savedPanel" style="margin-top: 12px;">
+            <summary>收藏与文件夹（<span class="mini"><span id="savedCount2">{{ favorites.saved_count }}</span></span>）</summary>
+
+            {% if favorites.needs_legacy_import %}
+              <div class="card err" style="margin-top: 10px;">
+                <div class="muted">检测到旧收藏 {{ favorites.legacy_saved_count }} 条（旧版本全局收藏）。你可以一键导入到当前访客的“默认收藏夹”。</div>
+                <div class="actions" style="margin-top: 10px;">
+                  <button type="button" id="btnLegacyImport">导入旧收藏</button>
+                </div>
+              </div>
+            {% endif %}
+
+            <div class="awesome-grid" style="margin-top: 10px;">
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">新建收藏文件夹</div>
+                <div style="display:flex; gap: 8px;">
+                  <input id="newFolderName" type="text" placeholder="例如：AI 工具 / 动画 / RAG" />
+                  <button id="btnCreateFolder" type="button">创建</button>
+                </div>
+              </div>
+              <div>
+                <div class="mini" style="margin-bottom: 6px;">跨设备同步（同步码 10 分钟有效）</div>
+                <div style="display:flex; gap: 8px; flex-wrap: wrap;">
+                  <button id="btnGenSyncCode" type="button" class="secondary">生成同步码</button>
+                  <input id="syncCodeInput" type="text" placeholder="输入同步码" style="flex:1; min-width: 120px;" />
+                  <button id="btnBindSyncCode" type="button">绑定</button>
+                </div>
+                <div id="syncCodeBox" class="mini" style="margin-top: 6px;"></div>
+              </div>
+            </div>
+
+            <div id="foldersBox" class="awesome-list" style="margin-top: 10px;"></div>
+          </details>
+          <div id="batchBox" style="margin-top: 10px;"></div>
+          <div id="reportBox" style="margin-top: 10px;">
+            <div class="muted">点击“生成报告”后显示。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="application/json" id="favoritesJson">{{ favorites_json | safe }}</script>
+    <script>
+      const CURRENT_VIEW = "{{ view }}"
+      const reportBox = document.getElementById('reportBox')
+      const batchBox = document.getElementById('batchBox')
+      const savedCount = document.getElementById('savedCount')
+      const savedCount2 = document.getElementById('savedCount2')
+      const foldersBox = document.getElementById('foldersBox')
+      const newFolderName = document.getElementById('newFolderName')
+      const btnCreateFolder = document.getElementById('btnCreateFolder')
+      const btnLegacyImport = document.getElementById('btnLegacyImport')
+      const btnGenSyncCode = document.getElementById('btnGenSyncCode')
+      const syncCodeInput = document.getElementById('syncCodeInput')
+      const btnBindSyncCode = document.getElementById('btnBindSyncCode')
+      const syncCodeBox = document.getElementById('syncCodeBox')
+      const awesomeRepo = document.getElementById('awesomeRepo')
+      const awesomeKeywords = document.getElementById('awesomeKeywords')
+      const awesomeLimit = document.getElementById('awesomeLimit')
+      const awesomeBox = document.getElementById('awesomeBox')
+      const awesomeActions = document.getElementById('awesomeActions')
+      const btnAwesomeImport = document.getElementById('btnAwesomeImport')
+      const btnAwesomeSelectAll = document.getElementById('btnAwesomeSelectAll')
+      const btnAwesomeBatch = document.getElementById('btnAwesomeBatch')
+      let awesomeLastItems = []
+      async function postForm(url, data) {
+        const body = new URLSearchParams()
+        Object.keys(data).forEach(k => body.append(k, data[k]))
+        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body })
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          const msg = json.error || ('HTTP ' + res.status)
+          const detail = json.details ? ('\n' + json.details) : ''
+          throw new Error(msg + detail)
+        }
+        return json
+      }
+
+      async function getJson(url) {
+        const res = await fetch(url)
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(json.error || ('HTTP ' + res.status))
+        return json
+      }
+
+      function setSavedCount(n) {
+        if (savedCount) savedCount.textContent = String(n)
+        if (savedCount2) savedCount2.textContent = String(n)
+      }
+
+      function repoKey(x) {
+        return (x || '').trim().toLowerCase()
+      }
+
+      function repoKeySetFromSnapshot(snap) {
+        const out = new Set()
+        const states = (snap && snap.repo_states) ? snap.repo_states : {}
+        Object.keys(states || {}).forEach(k => {
+          const v = states[k]
+          if (v && typeof v === 'object' && v.repo_key) out.add(String(v.repo_key))
+          else out.add(repoKey(k))
+        })
+        return out
+      }
+
+      function updateSearchSaveButtons(snap) {
+        const s = repoKeySetFromSnapshot(snap)
+        document.querySelectorAll('button.toggleSave').forEach(btn => {
+          const repo = btn.getAttribute('data-repo') || ''
+          const saved = s.has(repoKey(repo))
+          btn.setAttribute('data-saved', saved ? '1' : '0')
+          btn.textContent = saved ? '取消收藏' : '收藏'
+        })
+      }
+
+      function renderFolders(snap) {
+        if (!snap) return
+        setSavedCount(snap.saved_count || 0)
+        updateSearchSaveButtons(snap)
+
+        if (!foldersBox) return
+        foldersBox.innerHTML = ''
+        const folders = Array.isArray(snap.folders) ? snap.folders : []
+        const otherFolders = folders.filter(f => !f.is_default)
+
+        if (!folders.length) {
+          foldersBox.innerHTML = '<div class="mini">暂无文件夹</div>'
+          return
+        }
+
+        folders.forEach(folder => {
+          const wrap = document.createElement('div')
+          wrap.className = 'awesome-item'
+          const name = folder.name || ''
+          const fid = folder.folder_id || ''
+          const isDefault = !!folder.is_default
+          const repos = Array.isArray(folder.repos) ? folder.repos : []
+
+          const head = document.createElement('div')
+          head.style.display = 'flex'
+          head.style.justifyContent = 'space-between'
+          head.style.gap = '10px'
+          head.style.alignItems = 'baseline'
+          head.style.flexWrap = 'wrap'
+          head.innerHTML = `
+            <div>
+              <strong>${name}</strong>
+              <span class="pill" style="margin-left:8px;">${repos.length} 个</span>
+              ${isDefault ? '<span class="pill" style="margin-left:8px;">默认</span>' : ''}
+            </div>
+          `
+          wrap.appendChild(head)
+
+          // quick add to other folder (from default)
+          if (isDefault && otherFolders.length) {
+            const addBox = document.createElement('div')
+            addBox.className = 'mini'
+            addBox.style.marginTop = '8px'
+            addBox.innerHTML = `
+              <span>把默认收藏里的仓库加入到：</span>
+              <select class="addToFolderSel" style="margin-left:6px; padding:6px; border-radius:8px;">
+                ${otherFolders.map(f => `<option value="${f.folder_id}">${f.name}</option>`).join('')}
+              </select>
+            `
+            wrap.appendChild(addBox)
+          }
+
+          const list = document.createElement('div')
+          list.className = 'awesome-list'
+          list.style.marginTop = '10px'
+          if (!repos.length) {
+            list.innerHTML = '<div class="mini">（空）</div>'
+          } else {
+            repos.forEach(r => {
+              const full = r.repo_full_name || ''
+              const row = document.createElement('div')
+              row.className = 'awesome-item'
+              row.style.background = '#0b1220'
+              const addToOther = (isDefault && otherFolders.length) ? `
+                <select class="toFolderSel" data-repo="${full}" style="padding:6px; border-radius:8px;">
+                  ${otherFolders.map(f => `<option value="${f.folder_id}">${f.name}</option>`).join('')}
+                </select>
+                <button type="button" class="secondary addToFolder" data-repo="${full}">加入</button>
+              ` : ''
+              row.innerHTML = `
+                <div style="display:flex; justify-content: space-between; gap:10px; align-items: baseline; flex-wrap: wrap;">
+                  <a href="https://github.com/${full}" target="_blank" rel="noreferrer">${full}</a>
+                  <div style="display:flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" class="secondary genSaved" data-repo="${full}">生成报告</button>
+                    ${addToOther}
+                    <button type="button" class="secondary removeFromFolder" data-folder-id="${fid}" data-repo="${full}">移除</button>
+                  </div>
+                </div>
+              `
+              list.appendChild(row)
+            })
+          }
+          wrap.appendChild(list)
+          foldersBox.appendChild(wrap)
+        })
+      }
+
+      async function refreshSnapshot() {
+        const snap = await getJson('/api/favorites/snapshot')
+        renderFolders(snap)
+        return snap
+      }
+
+      // init snapshot from server-rendered json
+      try {
+        const el = document.getElementById('favoritesJson')
+        if (el && el.textContent) {
+          const snap0 = JSON.parse(el.textContent)
+          renderFolders(snap0)
+        }
+      } catch (e) {
+        // ignore
+      }
+
+      // lightweight polling for cross-device updates
+      let lastVersion = {{ favorites.favorites_version }}
+      setInterval(async () => {
+        try {
+          const res = await fetch('/api/favorites/snapshot?since=' + encodeURIComponent(String(lastVersion)))
+          if (res.status === 204) return
+          const snap = await res.json()
+          lastVersion = snap.favorites_version || lastVersion
+          renderFolders(snap)
+        } catch (e) {
+          // ignore
+        }
+      }, 5000)
+
+      function renderAwesome(items) {
+        awesomeLastItems = Array.isArray(items) ? items : []
+        awesomeBox.innerHTML = ''
+        if (!items || !items.length) {
+          awesomeActions.style.display = 'none'
+          awesomeBox.innerHTML = '<div class="mini">没有匹配到候选</div>'
+          return
+        }
+        awesomeActions.style.display = 'flex'
+        items.forEach((it) => {
+          const full = it.full_name || ''
+          const ctx = it.context || ''
+          const src = it.source || ''
+          const card = document.createElement('div')
+          card.className = 'awesome-item'
+          const label = document.createElement('label')
+          const cb = document.createElement('input')
+          cb.type = 'checkbox'
+          cb.className = 'awesome-cb'
+          cb.value = full
+          const link = document.createElement('a')
+          link.href = 'https://github.com/' + full
+          link.target = '_blank'
+          link.rel = 'noreferrer'
+          link.textContent = full
+          label.appendChild(cb)
+          label.appendChild(link)
+          card.appendChild(label)
+          if (ctx) {
+            const d = document.createElement('div')
+            d.className = 'ctx'
+            d.textContent = ctx
+            card.appendChild(d)
+          }
+          if (src) {
+            const d2 = document.createElement('div')
+            d2.className = 'ctx'
+            d2.textContent = '来源：' + src
+            card.appendChild(d2)
+          }
+          awesomeBox.appendChild(card)
+        })
+      }
+
+      function selectedAwesomeRepos() {
+        return Array.from(document.querySelectorAll('.awesome-cb'))
+          .filter(cb => cb.checked)
+          .map(cb => cb.value)
+          .filter(Boolean)
+      }
+
+      async function startBatch(repos) {
+        batchBox.innerHTML = '<div class="mini">批量生成中...</div>'
+        const d = await postForm('/api/batch_start', { repos_json: JSON.stringify(repos) })
+        const jobId = d.job_id
+        await pollBatch(jobId)
+      }
+
+      async function pollBatch(jobId) {
+        let keep = true
+        while (keep) {
+          const j = await getJson('/api/batch_status?job_id=' + encodeURIComponent(jobId))
+          const total = j.total || 0
+          const done = j.done || 0
+          const status = j.status || ''
+          const results = Array.isArray(j.results) ? j.results : []
+
+          batchBox.innerHTML = ''
+          const head = document.createElement('div')
+          head.className = 'mini'
+          head.textContent = '批量任务：' + status + ' · ' + done + '/' + total
+          batchBox.appendChild(head)
+
+          if (results.length) {
+            const list = document.createElement('div')
+            list.className = 'awesome-list'
+            results.slice(-20).forEach(r => {
+              const row = document.createElement('div')
+              row.className = 'awesome-item'
+              const name = r.repo_full_name || ''
+              const verdictMap = { recommend: '推荐', caution: '谨慎', avoid: '不建议' }
+              const v = verdictMap[r.verdict] || (r.error ? '失败' : '未知')
+              const top = document.createElement('div')
+              top.style.display = 'flex'
+              top.style.justifyContent = 'space-between'
+              top.style.gap = '10px'
+              const a = document.createElement('a')
+              a.href = '#'
+              a.textContent = name
+              a.addEventListener('click', async (e) => {
+                e.preventDefault()
+                reportBox.innerHTML = '<div class="muted">加载中...</div>'
+                try {
+                  try {
+                    const d2 = await postForm('/api/report_latest', { repo_full_name: name })
+                    renderReport(d2)
+                  } catch (e2) {
+                    reportBox.innerHTML = '<div class="muted">生成中...</div>'
+                    const d3 = await postForm('/api/report', { repo_input: name })
+                    renderReport(d3)
+                  }
+                } catch (err) {
+                  reportBox.innerHTML = '<div class="card err"><div><strong>生成失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+                }
+              })
+              const s = document.createElement('span')
+              s.className = 'pill'
+              s.textContent = v
+              top.appendChild(a)
+              top.appendChild(s)
+              row.appendChild(top)
+              if (r.one_liner) {
+                const d = document.createElement('div')
+                d.className = 'ctx'
+                d.textContent = r.one_liner
+                row.appendChild(d)
+              }
+              if (r.error) {
+                const d = document.createElement('div')
+                d.className = 'ctx'
+                d.textContent = r.error
+                row.appendChild(d)
+              }
+              list.appendChild(row)
+            })
+            batchBox.appendChild(list)
+          }
+
+          if (status === 'done' || status === 'cancelled') keep = false
+          if (keep) await new Promise(r => setTimeout(r, 1200))
+        }
+      }
+
+      function renderReport(d) {
+        const r = d.report || {}
+        const verdictMap = { recommend: '推荐', caution: '谨慎', avoid: '不建议' }
+        const verdict = verdictMap[r.verdict] || r.verdict || '未知'
+        const badgeClass = r.verdict === 'recommend' ? 'rec' : (r.verdict === 'avoid' ? 'avd' : 'cau')
+
+        function asList(v) { return Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()) : [] }
+        const reasons = asList(r.recommended_reasons).length ? asList(r.recommended_reasons) : asList(r.should_use_if)
+        const cautions = asList(r.cautions).length ? asList(r.cautions) : asList(r.setup_risks)
+        const howTo = asList(r.how_to_use).length ? asList(r.how_to_use) : asList(r.quickstart)
+
+        reportBox.innerHTML = ''
+        const top = document.createElement('div')
+        top.className = 'r-title'
+        const h = document.createElement('h3')
+        h.textContent = r.one_liner ? r.one_liner : '报告'
+        const badge = document.createElement('span')
+        badge.className = 'badge ' + badgeClass
+        badge.textContent = '结论：' + verdict
+        top.appendChild(h)
+        top.appendChild(badge)
+        reportBox.appendChild(top)
+
+        function addSection(title, items, opts) {
+          if (!items || !items.length) return
+          const o = opts || {}
+          const sec = document.createElement('details')
+          sec.className = 'r-section'
+          if (o.open) sec.open = true
+          const summary = document.createElement('summary')
+          summary.textContent = title
+          const list = document.createElement(o.ordered ? 'ol' : 'ul')
+          items.forEach(x => { const li = document.createElement('li'); li.textContent = x; list.appendChild(li) })
+          sec.appendChild(summary)
+          sec.appendChild(list)
+          reportBox.appendChild(sec)
+        }
+
+        addSection('推荐理由', reasons, { open: true })
+        addSection('不推荐/注意', cautions, { open: true })
+        addSection('怎么用（3步）', howTo, { open: true, ordered: true })
+        addSection('你能马上做什么', asList(r.can_do), { open: false })
+        addSection('不适合下载', asList(r.avoid_if), { open: false })
+        addSection('常见误解澄清', asList(r.misunderstandings), { open: false })
+
+        if (r.maintenance) {
+          const ms = []
+          if (r.maintenance.activity_summary) ms.push(r.maintenance.activity_summary)
+          asList(r.maintenance.signals).forEach(x => ms.push('信号：' + x))
+          addSection('维护度', ms, { open: false })
+          addSection('红旗', asList(r.maintenance.red_flags), { open: false })
+        }
+
+        if (Array.isArray(r.alternatives) && r.alternatives.length) {
+          const items = r.alternatives
+            .map(x => {
+              const q = (x && x.query) ? String(x.query).trim() : ''
+              const w = (x && x.why) ? String(x.why).trim() : ''
+              if (!q) return ''
+              return w ? (q + ' — ' + w) : q
+            })
+            .filter(Boolean)
+          addSection('同类/替代（搜索词）', items, { open: false })
+        }
+
+        if (r.raw) addSection('原始输出（用于排错）', [String(r.raw).slice(0, 2000)], { open: false })
+        if (typeof r.confidence === 'number') addSection('置信度', [String(r.confidence)], { open: false })
+
+        const meta = document.createElement('div')
+        meta.className = 'muted'
+        meta.style.marginTop = '8px'
+        meta.textContent = (d.cached ? '缓存命中' : '新生成') + ' · ' + (d.repo_full_name || '') + ' @ ' + (d.commit_sha || '')
+        reportBox.appendChild(meta)
+      }
+
+      document.querySelectorAll('button.gen').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          const card = e.target.closest('[data-repo]')
+          const repo = card.getAttribute('data-repo')
+          const hasReport = card.getAttribute('data-has-report') === '1'
+          reportBox.innerHTML = '<div class="muted">' + (hasReport ? '加载中...' : '生成中...') + '</div>'
+          try {
+            const d = hasReport
+              ? await postForm('/api/report_latest', { repo_full_name: repo })
+              : await postForm('/api/report', { repo_input: repo })
+            renderReport(d)
+            if (!hasReport) {
+              card.setAttribute('data-has-report', '1')
+              const h3 = card.querySelector('h3')
+              if (h3 && !h3.querySelector('[data-report-pill="1"]')) {
+                const pill = document.createElement('span')
+                pill.className = 'pill'
+                pill.setAttribute('data-report-pill', '1')
+                pill.style.borderColor = 'rgba(31,111,235,0.5)'
+                pill.style.color = '#79c0ff'
+                pill.textContent = '已生成'
+                h3.appendChild(pill)
+              }
+              btn.textContent = '查看报告'
+            }
+          } catch (err) {
+            reportBox.innerHTML = '<div class="card err"><div><strong>生成失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      })
+
+      document.addEventListener('click', async (e) => {
+        const t = e.target
+        if (!(t instanceof HTMLElement)) return
+
+        // Desktop(Tauri) 环境：GitHub 外链用系统默认浏览器打开
+        // 桌面 WebView 中直接点击 <a target="_blank"> 可能无反应，所以在这里兜底。
+        const a = t.closest('a')
+        if (a) {
+          const href = a.getAttribute('href') || ''
+          const isGithub = href.startsWith('https://github.com/') || href.startsWith('https://www.github.com/')
+          const isTauri = !!(window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function')
+          if (isGithub && isTauri) {
+            e.preventDefault()
+            try {
+              await window.__TAURI_INTERNALS__.invoke('plugin:opener|open_url', { url: href })
+            } catch (_) {
+              // ignore
+            }
+            return
+          }
+        }
+
+        if (t.classList.contains('genSaved')) {
+          const repo = t.getAttribute('data-repo') || ''
+          if (!repo) return
+          reportBox.innerHTML = '<div class="muted">加载中...</div>'
+          try {
+            try {
+              const d = await postForm('/api/report_latest', { repo_full_name: repo })
+              renderReport(d)
+            } catch (e2) {
+              reportBox.innerHTML = '<div class="muted">生成中...</div>'
+              const d2 = await postForm('/api/report', { repo_input: repo })
+              renderReport(d2)
+            }
+          } catch (err) {
+            reportBox.innerHTML = '<div class="card err"><div><strong>生成失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+          return
+        }
+
+        if (t.classList.contains('toggleSave')) {
+          const repo = t.getAttribute('data-repo') || ''
+          if (!repo) return
+
+          const prevText = t.textContent
+          t.disabled = true
+          t.textContent = '处理中...'
+          try {
+            const d = await postForm('/api/toggle_save', { repo_full_name: repo })
+            t.setAttribute('data-saved', d.saved ? '1' : '0')
+            t.textContent = d.saved ? '取消收藏' : '收藏'
+            const snap = await refreshSnapshot()
+            lastVersion = snap.favorites_version || lastVersion
+            // 收藏 Tab：取消收藏后直接从列表移除（不整页刷新）
+            if (!d.saved && CURRENT_VIEW === 'favorites') {
+              const card = t.closest('[data-repo]')
+              if (card) card.remove()
+            }
+          } catch (err) {
+            t.textContent = prevText
+            alert(err.message || err)
+          } finally {
+            t.disabled = false
+          }
+          return
+        }
+
+        if (t.classList.contains('removeFromFolder')) {
+          const repo = t.getAttribute('data-repo') || ''
+          const folderId = t.getAttribute('data-folder-id') || ''
+          if (!repo || !folderId) return
+          t.disabled = true
+          try {
+            const d = await postForm('/api/folders/' + encodeURIComponent(folderId) + '/repos/delete', { repo_full_name: repo })
+            lastVersion = (d.snapshot && d.snapshot.favorites_version) ? d.snapshot.favorites_version : lastVersion
+            renderFolders(d.snapshot)
+          } catch (err) {
+            alert(err.message || err)
+          } finally {
+            t.disabled = false
+          }
+          return
+        }
+
+        if (t.classList.contains('addToFolder')) {
+          const repo = t.getAttribute('data-repo') || ''
+          if (!repo) return
+          const wrap = t.closest('.awesome-item')
+          if (!wrap) return
+          const sel = wrap.querySelector('select.toFolderSel[data-repo="' + CSS.escape(repo) + '"]')
+          const folderId = sel ? sel.value : ''
+          if (!folderId) return alert('请选择目标文件夹')
+          t.disabled = true
+          try {
+            const d = await postForm('/api/folders/' + encodeURIComponent(folderId) + '/repos', { repo_full_name: repo })
+            lastVersion = (d.snapshot && d.snapshot.favorites_version) ? d.snapshot.favorites_version : lastVersion
+            renderFolders(d.snapshot)
+          } catch (err) {
+            alert(err.message || err)
+          } finally {
+            t.disabled = false
+          }
+          return
+        }
+      })
+
+      if (btnCreateFolder) {
+        btnCreateFolder.addEventListener('click', async () => {
+          const name = (newFolderName && newFolderName.value) ? newFolderName.value.trim() : ''
+          if (!name) return alert('请输入文件夹名称')
+          btnCreateFolder.disabled = true
+          try {
+            const d = await postForm('/api/folders', { name })
+            if (newFolderName) newFolderName.value = ''
+            lastVersion = (d.snapshot && d.snapshot.favorites_version) ? d.snapshot.favorites_version : lastVersion
+            renderFolders(d.snapshot)
+          } catch (err) {
+            alert(err.message || err)
+          } finally {
+            btnCreateFolder.disabled = false
+          }
+        })
+      }
+
+      if (btnLegacyImport) {
+        btnLegacyImport.addEventListener('click', async () => {
+          btnLegacyImport.disabled = true
+          try {
+            const d = await postForm('/api/legacy_import_saved', {})
+            lastVersion = (d.snapshot && d.snapshot.favorites_version) ? d.snapshot.favorites_version : lastVersion
+            renderFolders(d.snapshot)
+          } catch (err) {
+            alert(err.message || err)
+          } finally {
+            btnLegacyImport.disabled = false
+          }
+        })
+      }
+
+      if (btnGenSyncCode) {
+        btnGenSyncCode.addEventListener('click', async () => {
+          btnGenSyncCode.disabled = true
+          try {
+            const d = await postForm('/api/guest_sync_codes', {})
+            if (syncCodeBox) syncCodeBox.textContent = '同步码：' + d.code + '（' + (d.expires_in || 600) + '秒有效）'
+          } catch (err) {
+            alert(err.message || err)
+          } finally {
+            btnGenSyncCode.disabled = false
+          }
+        })
+      }
+
+      if (btnBindSyncCode) {
+        btnBindSyncCode.addEventListener('click', async () => {
+          const code = (syncCodeInput && syncCodeInput.value) ? syncCodeInput.value.trim() : ''
+          if (!code) return alert('请输入同步码')
+          btnBindSyncCode.disabled = true
+          try {
+            const d = await postForm('/api/guest_bind_by_code', { code })
+            if (syncCodeBox) syncCodeBox.textContent = '已切换到同步后的收藏空间'
+            if (syncCodeInput) syncCodeInput.value = ''
+            if (d.snapshot) {
+              lastVersion = d.snapshot.favorites_version || lastVersion
+              renderFolders(d.snapshot)
+            } else {
+              await refreshSnapshot()
+            }
+          } catch (err) {
+            alert(err.message || err)
+          } finally {
+            btnBindSyncCode.disabled = false
+          }
+        })
+      }
+
+      if (btnAwesomeImport) {
+        btnAwesomeImport.addEventListener('click', async () => {
+          awesomeBox.innerHTML = '<div class="mini">导入中...</div>'
+          awesomeActions.style.display = 'none'
+          try {
+            const d = await postForm('/api/awesome_import', {
+              awesome_repo: awesomeRepo.value || 'sindresorhus/awesome',
+              keywords: awesomeKeywords.value || '',
+              limit: awesomeLimit.value || '40',
+            })
+            renderAwesome(d.items || [])
+          } catch (err) {
+            awesomeBox.innerHTML = '<div class="card err"><div><strong>导入失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      }
+
+      if (btnAwesomeSelectAll) {
+        btnAwesomeSelectAll.addEventListener('click', () => {
+          const cbs = Array.from(document.querySelectorAll('.awesome-cb'))
+          const anyUnchecked = cbs.some(cb => !cb.checked)
+          cbs.forEach(cb => cb.checked = anyUnchecked)
+        })
+      }
+
+      if (btnAwesomeBatch) {
+        btnAwesomeBatch.addEventListener('click', async () => {
+          const repos = selectedAwesomeRepos()
+          if (!repos.length) {
+            batchBox.innerHTML = '<div class="mini">请先勾选要生成的仓库</div>'
+            return
+          }
+          const picked = repos.slice(0, 20)
+          try {
+            await startBatch(picked)
+          } catch (err) {
+            batchBox.innerHTML = '<div class="card err"><div><strong>批量失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      }
+
+      const btnAwesomeExpand = document.getElementById('btnAwesomeExpand')
+      if (btnAwesomeExpand) {
+        btnAwesomeExpand.addEventListener('click', async () => {
+          const repos = selectedAwesomeRepos()
+          if (!repos.length) {
+            awesomeBox.innerHTML = '<div class="mini">请先勾选要展开的清单仓库</div>'
+            return
+          }
+          const picked = repos.slice(0, 10)
+          awesomeBox.innerHTML = '<div class="mini">展开中...</div>'
+          try {
+            const d = await postForm('/api/awesome_expand', {
+              repos_json: JSON.stringify(picked),
+              keywords: awesomeKeywords.value || '',
+              per_repo_limit: '40',
+              total_limit: '120',
+            })
+            renderAwesome(d.items || [])
+          } catch (err) {
+            awesomeBox.innerHTML = '<div class="card err"><div><strong>展开失败</strong></div><div class="muted" style="margin-top:6px;">' + (err.message || err) + '</div></div>'
+          }
+        })
+      }
+    </script>
+  </body>
+</html>
